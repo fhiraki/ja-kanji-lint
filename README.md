@@ -105,7 +105,7 @@ Exit codes are `0` for no findings, `1` for findings, and `2` for errors such as
 
 - **Documents** (`.md`, `.txt`, `.html`, `.json`, `.csv`, and others): the whole file.
 - **Source code** (`.py`, `.ts`, `.go`, `.sql`, `.sh`, and others): comments only. Block comments include `/* */` (nested ones too in Swift, Rust, Kotlin, Scala, and Dart), Vue `<!-- -->`, Lua `--[[ ]]`, Haskell `{- -}`, and Ruby `=begin`/`=end`. Multi-line strings such as Python docstrings, JavaScript template literals, and quoted shell strings, and here-documents in shell, Ruby, and PHP, are not treated as comments.
-- **Reported but never auto-fixed:** URLs, Markdown link targets, fenced and inline code in Markdown, HTML attributes that hold links or names (such as `href`, `src`, `id`, and `class`), and JSON keys.
+- **Reported but never auto-fixed:** URLs, Markdown link targets, fenced and inline code in Markdown, HTML attributes that hold links or names (such as `href`, `src`, `id`, and `class`), JSON keys, and placeholders in JSON and translation files. Placeholders are `{name}`, `{{name}}`, `%{name}`, `%(name)s`, `%name%`, Fluent `{ $name }`, and XLIFF tags. The text inside ICU plural and select branches is still fixed.
 - **Skipped by default:** directories such as `.git`, `node_modules`, `venv`, `build`, and `dist`.
 - **Files ignored by Git are skipped** when you scan a directory in a Git repository, including nested repositories. Tracked files are still scanned, and so is any file you pass directly, or a directory you pass directly whose contents are all ignored. Use `--no-gitignore` to scan ignored files. If Git cannot run, the tool prints a warning and scans them.
 - **Symbolic links are not followed** when you scan a directory, so `--fix` does not change files outside it. A link you pass directly is followed.
@@ -254,7 +254,7 @@ python3 ja_kanji_lint.py locales/ja --l10n
 
 - **ドキュメント**(`.md` `.txt` `.html` `.json` `.csv` など): ファイル全体
 - **ソースコード**(`.py` `.ts` `.go` `.sql` `.sh` など): コメントのみ。ブロックコメントは `/* */`(Swift・Rust・Kotlin・Scala・Dart では入れ子も可)、Vue の `<!-- -->`、Lua の `--[[ ]]`、Haskell の `{- -}`、Ruby の `=begin`/`=end` に対応しています。Python の docstring、JavaScript のテンプレートリテラル、シェルの引用符などの複数行文字列と、シェル・Ruby・PHP のヒアドキュメントは、コメントとして扱いません。
-- **報告はするが自動修正しない部分:** URL、Markdown のリンク先、Markdown のコードブロック(フェンス)とインラインコード、リンクや名前を持つ HTML の属性(`href` `src` `id` `class` など)、JSON のキー
+- **報告はするが自動修正しない部分:** URL、Markdown のリンク先、Markdown のコードブロック(フェンス)とインラインコード、リンクや名前を持つ HTML の属性(`href` `src` `id` `class` など)、JSON のキー、JSON と翻訳ファイルのプレースホルダー(`{name}` `{{name}}` `%{name}` `%(name)s` `%name%`、Fluent の `{ $name }`、XLIFF のタグ)。ICU 形式の plural や select の分岐にある訳文は修正します
 - **既定で除外:** `.git` `node_modules` `venv` `build` `dist` などのディレクトリ
 - **Git の無視対象も除外:** Git リポジトリ内のディレクトリを走査するときは、`.gitignore` などで無視されたファイルを除外します(入れ子のリポジトリも含む)。追跡済みのファイル、直接指定したファイル、直接指定したディレクトリのうち中身がすべて無視対象のものは走査します。無視対象も走査するには `--no-gitignore` を指定します。Git を実行できない場合は、警告を表示して走査します。
 - **シンボリックリンクはたどらない:** ディレクトリの走査では、`--fix` がその外のファイルを変更しないよう、リンクをたどりません。直接指定したリンクはたどります。

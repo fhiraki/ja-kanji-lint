@@ -200,9 +200,19 @@ _JAPANESE_WORDS = {ch: words.split() for ch, words in {
     "并": "并河",
     "冲": "冲方",
     "國": "田中國 山中國 竹中國 畑中國 野中國 國分",
+    # SUSPICIOUS の字を含む語
+    "哪": "哪吒",
+    "呀": "嗟呀 呀然",
+    "呢": "呢喃",
+    "哇": "爪哇",
+    "哦": "吟哦",
+    "嘛": "喇嘛",
+    "咯": "咯血 咯痰",
+    "么": "作么生",
 }.items()}
 
-# 日本語の常用では使われない中華圏専用の字(報告のみ・自動修正なし)
+# 日本語の常用では使われない中華圏専用の字(報告のみ・自動修正なし)。
+# 日本語の語で使う字は、その語を _JAPANESE_WORDS に載せる(喇嘛 など)
 SUSPICIOUS = set(
     "们 这 吗 呢 吧 啊 哦 嗯 哇 哪 啦 咯 哟 喽 嘛 呀 咱 咋 啥 甭 "
     "您 你 它 她 懂 妈 爸 很 办 厂 么 呗 嘿".split()
@@ -319,10 +329,11 @@ if _OVERLAPS:
     raise ValueError("MAP と AMBIGUOUS/SUSPICIOUS の二重登録: %r"
                      % sorted(_OVERLAPS))
 
-# 文脈判定の語は、対象の字を含み、その字が AMBIGUOUS にあること
-for _table in (_CHINESE_WORDS, _JAPANESE_WORDS):
+# 文脈判定の語は対象の字を含み、その字が文脈で判定する表にあること
+for _table, _chars in ((_CHINESE_WORDS, set(AMBIGUOUS)),
+                       (_JAPANESE_WORDS, set(AMBIGUOUS) | SUSPICIOUS)):
     for _ch, _words in _table.items():
-        if _ch not in AMBIGUOUS or any(_ch not in w for w in _words):
+        if _ch not in _chars or any(_ch not in w for w in _words):
             raise ValueError("文脈判定の語が不正です: %r" % _ch)
 
 # Shift-JIS(cp932)で表せる字と、日本語・台湾の両方の文字集合にある字は、
@@ -471,6 +482,10 @@ ZH_NAME_RE = re.compile(r"(?:^|[_\-.])(zh(?:[-_](?:cn|tw|hans|hant))?|cn)(?:[_\-
 # 「cn」単独はプロジェクト名などと紛れるため、ディレクトリ名では判定しない。
 ZH_DIR_RE = re.compile(r"(?:^|[_\-.])zh(?:[-_](?:cn|tw|hk|sg|hans|hant|r[a-z]{2}))?"
                        r"(?:[_\-.]|$)", re.IGNORECASE)
+# 「.」などの指定でパスに現れない親ディレクトリ用。利用者が指定した名前ではない
+# ため、「zh-tools」のようなプロジェクト名を除き、ロケール名だけのものに限る。
+ZH_LOCALE_RE = re.compile(r"zh(?:[-_](?:hans|hant))?(?:[-_](?:cn|tw|hk|sg|mo))?"
+                          r"(?:\.lproj)?", re.IGNORECASE)
 
 # --fix で書き換えない領域(検出結果としては報告する)
 # 長い英数字列で計算量が行長の2乗にならないよう、語の先頭でのみ照合を始める
@@ -497,7 +512,7 @@ _MD_REFDEF_RE = re.compile(r"(?:[ \t]*>)*[ \t]*\[(?!\^)[^\]]+\]:[ \t]*"
 _HTML_ATTR_RE = re.compile(
     r"\b(?:href|src|srcset|poster|action|formaction|cite|id|name|class|for|form"
     r"|list|headers|usemap|aria-(?:labelledby|describedby|controls|owns|details"
-    r"|flowto|activedescendant))\s*=\s*(\"[^\"]*\"|'[^']*')", re.IGNORECASE)
+    r"|flowto|activedescendant))\s*=\s*(\\?\"[^\"]*\"|\\?'[^']*')", re.IGNORECASE)
 # 文字列を1つずつ読み飛ばし、直後に区切りがあればキーとみなす。閉じない文字列は
 # 行末まで1回で読む(エスケープされた引用符から照合をやり直すと2乗時間になる)
 _QUOTED = r"\"(?:[^\"\\]|\\.)*(?:\"|\\?$)"
@@ -511,6 +526,8 @@ _JS_REGEX_BEFORE_RE = re.compile(
     r"(?:^|[(,=:\[!&|?;{+*%~^-]|=>|(?<![\w$.])(?:return|typeof|case|in|of|delete|void"
     r"|throw|new|else|do|instanceof|yield|await))$")
 _JS_REGEX_MAX = 1000   # 照合する最大の長さ(長い行で2乗時間にしない)
+# Python の f-string と t-string の接頭辞(引用符の直前の3文字と照合する)
+_FSTRING_PREFIX_RE = re.compile(r"(?<!\w)(?:[fFtT][rR]?|[rR][fFtT])$")
 # バックスラッシュで引用符をエスケープする SQL 方言の書き方('it\\'s' など)
 _SQL_ESCAPE_RE = re.compile(r"\\['\"]\w")
 
@@ -524,6 +541,19 @@ _YAML_FLOW_RE = re.compile(r"(%s|'[^']*(?:'|$))(\s*:)?|([,\[\]{}])|\s+"
                            r"|[^,\[\]{}\"'\s][^,\[\]{}]*" % _QUOTED)
 _YAML_FLOW_START_RE = re.compile(r"\s*(?:-\s+)*(?=[{\[])")
 _YAML_PLAIN_KEY_RE = re.compile(r"(?:\?\s+)?([^\s:][^:]*(?::(?=\S)[^:]*)*):(?=\s|$)")
+# 翻訳ファイルのプレースホルダー(--fix で書き換えない)
+_BRACE_RE = re.compile(r"[{}]")
+_SIMPLE_PLACEHOLDER_RE = re.compile(r"\{[^{}\"]*\}")
+# %(name)s、.stringsdict の %#@name@、Symfony の %name%(「50%」の後は除く)
+_PERCENT_PLACEHOLDER_RE = re.compile(r"%\([^()\s]*\)|%(?:\d+\$)?#@[^@\s]*@"
+                                     r"|(?<![\d%])%\w+%")
+# Fluent の $name、{ name }、{ -name }、選択肢の [name]
+_FTL_PLACEHOLDER_RE = re.compile(r"\$[\w\-]+|\{\s*-?[\w.\-]+|^\s*\*?\[[^\]\n]*\]",
+                                 re.MULTILINE)
+# XLIFF のタグ。<ph> などの中身は、訳文ではなく元の書式のコード
+_XLIFF_TAG_RE = re.compile(r"<(?:(ph|bpt|ept|it)\b[^<>]*(?<!/)>[^<>]*</\1"
+                           r"|[^<>!][^<>]*)>")
+_QUOTED_VALUE_RE = re.compile(_QUOTED + r"|'[^']*'")
 # .properties のキーと区切り。区切りは「=」「:」のほか、空白だけでもよい
 _PROPERTIES_KEY_RE = re.compile(r"[ \t\f]*(?:[^\\=: \t\f]|\\.)*"
                                 r"([ \t\f]*[=:]?[ \t\f]*)")
@@ -535,6 +565,7 @@ _YAML_KEY_RE = re.compile(r"\s*(?:-\s+)*(?:(?:\"(?:[^\"\\]|\\.)*\"|'[^']*')\s*"
 
 # 行の分割(改行文字を保持する)。\r\n / \n / \r だけを行の区切りとする
 _LINE_RE = re.compile(r"[^\r\n]*(?:\r\n|\n|\r)|[^\r\n]+")
+_RAW_LINE_RE = re.compile(_LINE_RE.pattern.encode("ascii"))
 
 
 class SkipFile(Exception):
@@ -798,8 +829,54 @@ def _js_regex_end(line, i):
     return m.end() if m else -1
 
 
+def _fstring_end(line, i):
+    """line[i] の引用符で始まる Python の f-string の直後の位置を返す。
+
+    3.12 からは、f"{d["key"]}" のように式の中で同じ引用符を使える。この行の中で
+    閉じなければ -1 を返す。
+    """
+    # 入れ子の [種類, 引用符]。種類は f=f-string, s=文字列, {=式, :=書式, (=括弧
+    stack = [("f", line[i])]
+    i += 1
+    n = len(line)
+    while i < n:
+        c = line[i]
+        kind, quote = stack[-1]
+        if kind in "fs":
+            if c == "\\" and (kind == "s" or line[i + 1:i + 2] not in ("{", "}")):
+                i += 2
+                continue
+            if c == quote:
+                stack.pop()
+                if not stack:
+                    return i + 1
+            elif kind == "f" and c == "{":
+                if line.startswith("{{", i):
+                    i += 1
+                else:
+                    stack.append(("{", ""))
+        elif kind == ":":
+            if c == "{":
+                stack.append(("{", ""))
+            elif c == "}":
+                stack.pop()
+        elif c in "\"'":
+            is_f = _FSTRING_PREFIX_RE.search(line[max(0, i - 3):i])
+            stack.append(("f" if is_f else "s", c))
+        elif c in "([{":
+            stack.append(("(", ""))
+        elif c in ")]}":
+            stack.pop()
+        elif c == ":" and kind == "{":
+            stack[-1] = (":", "")
+        elif c == "#":
+            return -1   # 式の中のコメント。式は次の行へ続く
+        i += 1
+    return -1
+
+
 def mask_multiline_strings(bodies, lang, delims, syntax=DEFAULT_SYNTAX,
-                           regex_literals=False):
+                           regex_literals=False, fstrings=False):
     """複数行文字列を空白に置き換えた行を返す(桁位置は維持する)。
 
     行単位の引用符判定では、複数行文字列の中の # や // をコメントと誤認して
@@ -827,6 +904,7 @@ def mask_multiline_strings(bodies, lang, delims, syntax=DEFAULT_SYNTAX,
         quote = None
         quote_pos = 0
         dead = ""   # この行では文字列の開始とみなさない引用符
+        try_fstrings = fstrings
         while i < n or quote:
             if i >= n:
                 # 行末まで閉じない引用符は文字列ではない(JSX の Don't など)。
@@ -896,6 +974,15 @@ def mask_multiline_strings(bodies, lang, delims, syntax=DEFAULT_SYNTAX,
                         chars[k] = " "
                     i = e
                     continue
+            if (try_fstrings and line[i] in "\"'"
+                    and _FSTRING_PREFIX_RE.search(line[max(0, i - 3):i])):
+                e = _fstring_end(line, i)
+                if e != -1:
+                    for k in range(i, e):
+                        chars[k] = " "
+                    i = e
+                    continue
+                try_fstrings = False   # 長い行で何度も行末まで調べない
             if line[i] in "\"'" and line[i] not in dead:
                 quote = line[i]
                 quote_pos = i
@@ -1063,7 +1150,7 @@ def mask_strings(bodies, lang, ext):
     delims = MULTILINE_STRINGS.get(ext)
     if delims:
         return mask_multiline_strings(bodies, lang, delims, syntax,
-                                      ext in REGEX_LITERAL_EXTS)
+                                      ext in REGEX_LITERAL_EXTS, ext == ".py")
     return bodies
 
 
@@ -1167,19 +1254,140 @@ def protected_spans(bodies, ext):
 
 
 def subtract_ranges(spans, ranges):
-    """spans から ranges と重なる部分を取り除いた [(start, end)] を返す。"""
+    """spans から ranges と重なる部分を取り除いた [(start, end)] を返す。
+
+    1行に多数の範囲があっても線形に保つため、重なる範囲だけを二分探索で選ぶ。
+    """
+    merged = []
+    for rs, rend in sorted(ranges):
+        if merged and rs <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], rend)
+        else:
+            merged.append([rs, rend])
+    ends = [r[1] for r in merged]
     out = []
-    ordered = sorted(ranges)
     for s, e in spans:
         cur = s
-        for rs, rend in ordered:
-            if rend <= cur or rs >= e:
-                continue
+        for k in range(bisect.bisect_right(ends, s), len(merged)):
+            rs, rend = merged[k]
+            if rs >= e:
+                break
             if rs > cur:
                 out.append((cur, rs))
-            cur = max(cur, rend)
+            cur = rend
         if cur < e:
             out.append((cur, e))
+    return out
+
+
+def _brace_placeholders(text):
+    """訳文の {name} や {{name}} の範囲を返す。
+
+    ICU 形式の {n, plural, other {# 件}} では、変数名・型・分岐の条件だけを返し、
+    分岐の中の訳文は含めない。括弧の対応が崩れていれば、単純な {…} だけを返す。
+    """
+    out = []
+    stack = []        # "arg"=変数の指定、"text"=分岐の中の訳文、"literal"=ただの括弧
+    start = 0         # 最も内側の "arg" のうち、まだ out に入れていない部分の開始
+    unclosed = set()  # 以降に終わりがないと分かった {{ と {{{
+    pos = 0
+    m = _BRACE_RE.search(text)
+    while m:
+        i = m.start()
+        pos = i + 1
+        if text[i] == "}":
+            closed = stack.pop() if stack else None
+            if closed == "arg":
+                out.append((start, pos))
+            elif closed == "text":
+                start = i
+        elif stack and stack[-1] == "arg":
+            out.append((start, i))
+            stack.append("text")
+        else:
+            width = 3 if text.startswith("{{{", i) else 2
+            end = -1
+            if text.startswith("{{", i) and width not in unclosed:
+                end = text.find("}" * width, i + width)
+                if end == -1:
+                    unclosed.add(width)
+            if end != -1:
+                pos = end + width
+                out.append((i, pos))
+            else:
+                # 引用符を含むなら、文字列に埋め込まれた JSON などの括弧とみなす
+                m = _BRACE_RE.search(text, pos)
+                head = text[pos:m.start() if m else len(text)]
+                stack.append("literal" if '"' in head else "arg")
+                start = i
+        m = _BRACE_RE.search(text, pos)
+    if stack:
+        return [m.span() for m in _SIMPLE_PLACEHOLDER_RE.finditer(text)]
+    return out
+
+
+def _translation_units(bodies, spans_by_line, ext, flow_rows):
+    """訳文1つごとに、その範囲 [(行index, start, end)] を列挙する。"""
+    if ext in (".json", ".arb", ".strings"):
+        flow_rows = range(len(bodies))
+    unit = []
+    for i, b in enumerate(bodies):
+        if i in flow_rows:
+            # 引用符の外の括弧は、訳文ではなくデータの構造
+            for m in _QUOTED_VALUE_RE.finditer(b):
+                closed = len(m.group()) > 1 and m.group()[-1] == m.group()[0]
+                yield [(i, m.start() + 1, m.end() - closed)]
+            continue
+        spans = spans_by_line.get(i, ())
+        if b.strip() and not spans:
+            if unit:
+                yield unit
+            unit = []
+        for s, e in spans:
+            if unit and b[:s].strip():   # キーや開始タグがあれば、新しい訳文
+                yield unit
+                unit = []
+            if ext in (".po", ".pot") and b.startswith('"', s):
+                s, e = s + 1, max(s + 1, b.rfind('"'))
+            unit.append((i, s, e))
+    if unit:
+        yield unit
+
+
+def placeholder_spans(bodies, spans_by_line, ext, flow_rows=()):
+    """訳文の中の変数名やタグの属性の領域を {行index: [(start, end)]} で返す。
+
+    書き換えるとプログラムが渡す名前や原文の ID と一致しなくなるため、検出のみ
+    行い修正しない。変数やタグは行をまたぐことがあるので、訳文ごとに判定する。
+    """
+    out = {}
+    for unit in _translation_units(bodies, spans_by_line, ext, flow_rows):
+        text = "\n".join(bodies[i][s:e] for i, s, e in unit)
+        ranges = [m.span(1) for m in _HTML_ATTR_RE.finditer(text)]
+        if ext == ".ftl":
+            ranges += [m.span() for m in _FTL_PLACEHOLDER_RE.finditer(text)]
+        else:
+            ranges += _brace_placeholders(text)
+            ranges += [m.span() for m in _PERCENT_PLACEHOLDER_RE.finditer(text)]
+        if ext in (".xliff", ".xlf"):
+            ranges += [m.span() for m in _XLIFF_TAG_RE.finditer(text)]
+        if not ranges:
+            continue
+        # 連結した text の位置を、元の行の位置に戻す
+        heads = []
+        total = 0
+        for i, s, e in unit:
+            heads.append(total)
+            total += e - s + 1
+        for a, z in ranges:
+            for k in range(bisect.bisect_right(heads, a) - 1, len(unit)):
+                if heads[k] >= z:
+                    break
+                i, s, e = unit[k]
+                left = max(a - heads[k], 0) + s
+                right = min(z - heads[k] + s, e)
+                if left < right:
+                    out.setdefault(i, []).append((left, right))
     return out
 
 
@@ -1252,8 +1460,11 @@ def _yaml_flow_keys(line, start, depth):
     return keys, depth
 
 
-def locale_value_spans(bodies, ext):
-    """翻訳ファイルの「値」の領域を {行index: [(start, end)]} で返す。"""
+def locale_value_spans(bodies, ext, flow_rows=None):
+    """翻訳ファイルの「値」の領域を {行index: [(start, end)]} で返す。
+
+    flow_rows に set を渡すと、YAML のフロー形式({…} や […])の行を加える。
+    """
     if ext in _L10N_TAGS:
         return _xml_value_spans(bodies, _L10N_TAGS[ext])
     spans = {}
@@ -1315,6 +1526,8 @@ def locale_value_spans(bodies, ext):
             value = b[start:].lstrip()
             if depth or value.startswith(("{", "[")):
                 keys, depth = _yaml_flow_keys(b, start, depth)
+                if flow_rows is not None:
+                    flow_rows.add(i)
                 spans[i] = subtract_ranges([(start, len(b))], keys)
             else:
                 add(i, start)
@@ -1380,6 +1593,11 @@ def is_ambiguous_use(text, idx):
     return words is None or _word_at(text, idx, words)
 
 
+def is_suspicious_use(text, idx):
+    """SUSPICIOUS の字を報告すべきか。喇嘛 のような日本語の語では報告しない。"""
+    return not _word_at(text, idx, _JAPANESE_WORDS.get(text[idx], ()))
+
+
 def scan_text(text, fix_punct=False):
     """1テキスト断片中の検出結果 [(位置, 種別, 原字, 候補)] を返す。"""
     out = []
@@ -1389,8 +1607,10 @@ def scan_text(text, fix_punct=False):
         elif ch in AMBIGUOUS:
             if is_ambiguous_use(text, idx):
                 out.append((idx, "ambiguous", ch, AMBIGUOUS[ch]))
-        elif ch in SUSPICIOUS or ("一" <= ch <= "鿿"
-                                  and is_simplified_only(ch)):
+        elif ch in SUSPICIOUS:
+            if is_suspicious_use(text, idx):
+                out.append((idx, "suspicious", ch, None))
+        elif "一" <= ch <= "鿿" and is_simplified_only(ch):
             out.append((idx, "suspicious", ch, None))
         elif fix_punct and ch in PUNCT:
             out.append((idx, "punct", ch, PUNCT[ch]))
@@ -1567,6 +1787,54 @@ def encode_text(text, encoding):
     return text.encode(encoding)
 
 
+def _encode_changed_line(text, raw, encoding):
+    """raw の行を直した text を符号化する。直していない字は元のバイト列にする。"""
+    decoder = codecs.getincrementaldecoder(encoding)()
+    originals = {}   # 字 → 元のバイト列(出現順)
+    pending = b""
+    for k in range(len(raw)):
+        pending += raw[k:k + 1]
+        ch = decoder.decode(raw[k:k + 1])
+        if ch:
+            originals.setdefault(ch, []).append(pending)
+            pending = b""
+    # 修正で増減していない字なら、k 番目の字は元の k 番目の字に対応する
+    keep = {ch: iter(seqs) for ch, seqs in originals.items()
+            if len(ch) == 1 and text.count(ch) == len(seqs)
+            and any(seq != ch.encode(encoding) for seq in seqs)}
+    if not keep:
+        return text.encode(encoding)
+    parts = []
+    for piece in re.split("([%s])" % re.escape("".join(keep)), text):
+        parts.append(next(keep[piece]) if piece in keep
+                     else piece.encode(encoding))
+    return b"".join(parts)
+
+
+def encode_like(text, encoding, raw):
+    """raw を読んで直した text を、書き戻し用のバイト列にする。
+
+    cp932 の「∵」や「髙」のように符号を2つ持つ字は、符号化し直すだけで元と違う
+    バイト列になりうる。修正と関係のない差分を出さないよう、元の符号を保つ。
+    """
+    data = encode_text(text, encoding)
+    if isinstance(encoding, tuple):
+        return data
+    try:
+        if raw.decode(encoding).encode(encoding) == raw:
+            return data
+        old = _RAW_LINE_RE.findall(raw)
+        new = _LINE_RE.findall(text)
+        if len(old) != len(new):
+            return data
+        same = b"".join(
+            o if o.decode(encoding) == t else _encode_changed_line(t, o, encoding)
+            for o, t in zip(old, new))
+        return same if same.decode(encoding) == text else data
+    except UnicodeError:
+        return data
+
+
 class FileScanner(object):
     def __init__(self, args):
         self.args = args
@@ -1628,8 +1896,11 @@ class FileScanner(object):
         if ZH_NAME_RE.search(os.path.basename(path)):
             raise SkipFile("ファイル名が中国語(zh/cn)を示すため除外")
         if self.args.l10n:
-            parents = os.path.normpath(os.path.dirname(path)).split(os.sep)
-            if any(ZH_DIR_RE.search(p) for p in parents[-3:]):
+            parent = os.path.dirname(path)
+            named = os.path.normpath(parent).split(os.sep)
+            actual = os.path.abspath(parent).split(os.sep)
+            if (any(ZH_DIR_RE.search(p) for p in named[-3:])
+                    or any(ZH_LOCALE_RE.fullmatch(p) for p in actual[-3:])):
                 raise SkipFile("ディレクトリ名が中国語ロケール(zh)を示すため除外")
 
     def _check_chinese_text(self, text, kind):
@@ -1641,7 +1912,8 @@ class FileScanner(object):
         # 「机」や「澤」のように日本語でも使う字は、報告する文脈のときだけ数える。
         # 漢字だけの日本語の表(CSV や名簿)を中国語文書と誤認しないため
         hits = sum(1 for i, ch in enumerate(text)
-                   if ch in MAP or ch in SUSPICIOUS
+                   if ch in MAP
+                   or (ch in SUSPICIOUS and is_suspicious_use(text, i))
                    or (ch in AMBIGUOUS and is_ambiguous_use(text, i)))
         if hits >= 10:
             raise SkipFile("かなを含まず中国語系文字が多いため、"
@@ -1661,8 +1933,9 @@ class FileScanner(object):
         ignore = self.args.ignore_chars
         # コメント領域はファイル全体を通じて一度に計算(ブロック継続のため)
         spans_by_line = {}
+        flow_rows = set()
         if kind == "locale":
-            spans_by_line = locale_value_spans(bodies, ext)
+            spans_by_line = locale_value_spans(bodies, ext, flow_rows)
         elif kind == "doc":
             for i, b in enumerate(bodies):
                 spans_by_line[i] = [(0, len(b))] if b else []
@@ -1675,6 +1948,11 @@ class FileScanner(object):
         else:
             for i, b in enumerate(bodies):
                 spans_by_line[i] = [(0, len(b))] if b else []
+
+        if kind == "locale" or ext in (".json", ".arb"):
+            for i, ranges in placeholder_spans(bodies, spans_by_line, ext,
+                                               flow_rows).items():
+                protected.setdefault(i, []).extend(ranges)
 
         findings = []
         fixed_lines = []
@@ -1839,7 +2117,8 @@ def apply_fix(path, fixed_lines, do_backup, encoding, stream=None):
     """
     stream = stream or sys.stdout
     # バックアップや一時ファイルを作る前に符号化し、失敗時は何も変更しない
-    data = encode_text("".join(fixed_lines), encoding)
+    with open(path, "rb") as f:
+        data = encode_like("".join(fixed_lines), encoding, f.read())
     bak = _create_backup(path) if do_backup else None
     tmp = None
     try:
@@ -2392,7 +2671,76 @@ def selftest():
             check("--words の空キー", "受理された", "拒否")
         except SystemExit as ex:
             check("--words の空キー", ex.code, 2)
+        # 文字列でない正字(null など)で本文を「None」に書き換えない
+        for value in ("null", "1", '["x"]'):
+            with open(words, "w", encoding="utf-8") as h:
+                h.write('{"没有語": %s}' % value)
+            try:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    main(["--words", words, words])
+                check("--words の正字 %s" % value, "受理された", "拒否")
+            except SystemExit as ex:
+                check("--words の正字 %s" % value, ex.code, 2)
+        TYPO_WORDS.pop("没有語", None)
         os.unlink(words)
+
+        # 訳文の変数名とタグの属性は書き換えず、分岐の中の訳文は修正する
+        for name, text, expected in (
+                ("s1.ftl", 'a = { $关 }关 { -关 } { "关" }\nb = { $关 ->\n'
+                 "    [关] 关\n   *[other] 关\n }\n",
+                 'a = { $关 }関 { -关 } { "関" }\nb = { $关 ->\n'
+                 "    [关] 関\n   *[other] 関\n }\n"),
+                ("s2.xliff", '<target>关<x id="关"/><g id="关">关</g><x\n  id="关"/>关'
+                 '<ph id="1">{关}</ph></target>\n',
+                 '<target>関<x id="关"/><g id="关">関</g><x\n  id="关"/>関'
+                 '<ph id="1">{关}</ph></target>\n'),
+                ("s3.arb", '{"a": "{关, select, 男门 {关 {关}} other {关}}"}\n',
+                 '{"a": "{关, select, 男门 {関 {关}} other {関}}"}\n'),
+                ("s4.po", 'msgstr ""\n"关 {n, plural,"\n"other {关 %(关)s}}"\n',
+                 'msgstr ""\n"関 {n, plural,"\n"other {関 %(关)s}}"\n'),
+                ("s5.yml", 'a: "关%{关} %关% 50%关"\nb: {x: 关, y: "{关}关"}\n'
+                 "c: >\n  {n, plural,\n    other {关}}\n",
+                 'a: "関%{关} %关% 50%関"\nb: {x: 関, y: "{关}関"}\n'
+                 "c: >\n  {n, plural,\n    other {関}}\n"),
+                ("s6.strings", '"k" = "关{关}<b id=\\"关\\">关</b>";\n',
+                 '"k" = "関{关}<b id=\\"关\\">関</b>";\n'),
+                ("s7.properties", "a={关}关 {0}\nb={关\n", "a={关}関 {0}\nb={関\n"),
+                ("s8.stringsdict", "<string>关%#@关@</string>\n",
+                 "<string>関%#@关@</string>\n")):
+            check("--l10n のプレースホルダー %s" % name,
+                  run(name, text, "--l10n", "--fix")[1], expected)
+        check("JSON のプレースホルダー", run(
+            "s9.json", '{"a": "关{关}{{关}}", "b": "{\\"k\\": \\"关\\"}"}\n',
+            "--fix")[1], '{"a": "関{关}{{关}}", "b": "{\\"k\\": \\"関\\"}"}\n')
+        check("プレースホルダーの報告", run(
+            "s10.json", '{"a": "{关}の"}\n')[0], 1)
+
+        # Python 3.12 からの f-string は、式の中で同じ引用符を使える
+        for text, expected in (
+                ('x = f"{d["#关"]}" # 关\n', 'x = f"{d["#关"]}" # 関\n'),
+                ("x = rf'{f'{a['# 关']:>{w}}'}# 关' # 关\n",
+                 "x = rf'{f'{a['# 关']:>{w}}'}# 关' # 関\n"),
+                ('x = f"{{" # 关\n', 'x = f"{{" # 関\n'),
+                ('x = f"{a:\'>9}# 关" # 关\n', 'x = f"{a:\'>9}# 关" # 関\n'),
+                ('x = f"{d[  # 关\n', 'x = f"{d[  # 関\n')):
+            check("f-string %r" % text, run("t1.py", text, "--fix")[1], expected)
+
+        # 中国語ロケールのディレクトリの中から「.」を走査しても除外する
+        for sub, expected in (("zh-Hans.lproj", 0), ("zh-tools", 1)):
+            os.makedirs(os.path.join(d, sub))
+            with open(os.path.join(d, sub, "a.strings"), "w",
+                      encoding="utf-8") as h:
+                h.write('"a" = "关の";\n')
+            with contextlib.chdir(os.path.join(d, sub)), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                code = main([".", "--l10n"])
+            check("%s の中からの走査" % sub, code, expected)
+            shutil.rmtree(os.path.join(d, sub))
+
+        # 日本語の語に含まれる字は、中華圏専用の字として報告しない
+        for text, expected in (("哪吒と喇嘛と爪哇の咯血、作么生\n", 0),
+                               ("哪个の\n", 1), ("好呀の\n", 1)):
+            check("日本語の語 %r" % text, run("u1.md", text)[0], expected)
 
         # UTF-16/32 はバイト順・BOM の有無・改行を保持して修正する
         wide = os.path.join(d, "wide.md")
@@ -2634,6 +2982,14 @@ def selftest():
                 "--encoding", "utf-8-sig", "--fix")[1],
                 bom + "関門\n".encode("utf-8"))
 
+        # 符号を2つ持つ字(∵ と 髙)は、同じ行を直しても元のバイト列を保つ
+        nec, ibm = b"\xfa\x5b", b"\xee\xe0"
+        double = nec + b"\x81\xe6" + ibm + b"\xfb\xfc"
+        check("cp932 の重複符号", run_bytes(
+            "v1.md", double + "、、の".encode("cp932") + nec + b"\r\n" + double,
+            "--encoding", "cp932", "--fix")[1],
+            double + "、の".encode("cp932") + nec + b"\r\n" + double)
+
         # cp932 の出力先でも JSON として読める
         raw = io.BytesIO()
         out = io.TextIOWrapper(raw, encoding="cp932", errors="backslashreplace")
@@ -2720,6 +3076,13 @@ def selftest():
         # 長い1行の JSON・シェル・JS でも処理が終わる(2乗時間にならない)
         protected_spans(['{"k": "' + '\\"a\\": 1, ' * 100000 + '"}'], ".json")
         protected_spans(['"' + '\\"' * 300000], ".json")
+        for text in ("{" * 300000, "{{" * 150000, "{a}" * 100000, "{{{" * 100000,
+                     "%(" * 150000, "<x id=" * 50000, "{a{" * 100000):
+            for ext in (".json", ".properties", ".ftl", ".xliff"):
+                placeholder_spans(['"%s"' % text], {0: [(0, len(text) + 2)]}, ext)
+        subtract_ranges([(n, n + 2) for n in range(0, 300000, 3)],
+                        [(n, n + 1) for n in range(0, 300000, 3)])
+        mask_strings(['f"{(' * 100000, 'f"{x}"' * 50000], EXT_LANG[".py"], ".py")
         a = argparse.Namespace(fix_words=False, punct=False, width=False,
                                no_typos=False, ignore_chars=set())
         apply_spans("关" * 300000, [(n, n + 1) for n in range(0, 300000, 2)], a)
@@ -2878,7 +3241,11 @@ def main(argv=None):
             ap.error("--words は {\"誤字\": \"正字\"} 形式の JSON を指定してください")
         if any(not str(k) for k in extra):
             ap.error("--words に空のキーは指定できません")
-        TYPO_WORDS.update({str(k): str(v) for k, v in extra.items()})
+        # null などを文字列にすると、本文を「None」に書き換えてしまう
+        bad = [k for k, v in extra.items() if not isinstance(v, str)]
+        if bad:
+            ap.error("--words の正字は文字列で指定してください: %s" % bad[0])
+        TYPO_WORDS.update(extra)
 
     scanner = FileScanner(args)
     results = []
