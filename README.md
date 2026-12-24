@@ -83,7 +83,7 @@ A common tip is to save a file as Shift-JIS and treat garbled characters as non-
 | `--no-typos` | Turn off word, punctuation, particle, and bracket checks and their fixes |
 | `--punct` | Also handle the Chinese comma (`，→、`) |
 | `--l10n` | Scan the values in translation files |
-| `--ignore-chars CHARS` | Never report or fix these characters, for example `--ignore-chars 學體` |
+| `--ignore-chars CHARS` | Never report or fix these characters, for example `--ignore-chars 學體`. Applies to every kind of finding, so a typo word that contains one of them is skipped too |
 | `--fail-on KINDS` | Exit 1 only for these comma-separated kinds, for example `fix,suspicious` |
 | `--json` | Print JSON to stdout, with diffs and backup notices on stderr |
 | `--include-strings` | Scan whole code lines, including string literals |
@@ -104,7 +104,7 @@ Exit codes are `0` for no findings, `1` for findings, and `2` for errors such as
 ### What gets scanned
 
 - **Documents** (`.md`, `.txt`, `.html`, `.json`, `.csv`, and others): the whole file.
-- **Source code** (`.py`, `.ts`, `.go`, `.sql`, `.sh`, and others): comments only. Block comments include `/* */`, Vue `<!-- -->`, Lua `--[[ ]]`, Haskell `{- -}`, and Ruby `=begin`/`=end`. Multi-line strings such as Python docstrings, JavaScript template literals, and quoted shell strings, and here-documents in shell, Ruby, and PHP, are not treated as comments.
+- **Source code** (`.py`, `.ts`, `.go`, `.sql`, `.sh`, and others): comments only. Block comments include `/* */` (nested ones too in Swift, Rust, Kotlin, Scala, and Dart), Vue `<!-- -->`, Lua `--[[ ]]`, Haskell `{- -}`, and Ruby `=begin`/`=end`. Multi-line strings such as Python docstrings, JavaScript template literals, and quoted shell strings, and here-documents in shell, Ruby, and PHP, are not treated as comments.
 - **Reported but never auto-fixed:** URLs, Markdown link targets, fenced and inline code in Markdown, HTML attributes that hold links or names (such as `href`, `src`, `id`, and `class`), and JSON keys.
 - **Skipped by default:** directories such as `.git`, `node_modules`, `venv`, `build`, and `dist`.
 - **Files ignored by Git are skipped** when you scan a directory in a Git repository, including nested repositories. Tracked files are still scanned, and so is any file you pass directly, or a directory you pass directly whose contents are all ignored. Use `--no-gitignore` to scan ignored files. If Git cannot run, the tool prints a warning and scans them.
@@ -232,7 +232,7 @@ python3 ja_kanji_lint.py locales/ja --l10n
 | `--no-typos` | 誤字・重複記号・助詞重複・括弧不一致の検出と修正を無効にする |
 | `--punct` | 中国語の読点(`，→、`)も対象にする |
 | `--l10n` | 翻訳ファイルの値を走査する |
-| `--ignore-chars CHARS` | 指定した字を検出・修正しない(例: `--ignore-chars 學體`) |
+| `--ignore-chars CHARS` | 指定した字を検出・修正しない(例: `--ignore-chars 學體`)。すべての種別に適用し、指定した字を含む誤字辞書の語も対象外にする |
 | `--fail-on KINDS` | 指定した種別(カンマ区切り)のときだけ終了コード 1 にする(例: `fix,suspicious`) |
 | `--json` | JSON を標準出力に出す(diff とバックアップ通知は標準エラー出力) |
 | `--include-strings` | コード行全体(文字列リテラルを含む)を走査する |
@@ -253,7 +253,7 @@ python3 ja_kanji_lint.py locales/ja --l10n
 ### 走査の範囲
 
 - **ドキュメント**(`.md` `.txt` `.html` `.json` `.csv` など): ファイル全体
-- **ソースコード**(`.py` `.ts` `.go` `.sql` `.sh` など): コメントのみ。ブロックコメントは `/* */`、Vue の `<!-- -->`、Lua の `--[[ ]]`、Haskell の `{- -}`、Ruby の `=begin`/`=end` に対応しています。Python の docstring、JavaScript のテンプレートリテラル、シェルの引用符などの複数行文字列と、シェル・Ruby・PHP のヒアドキュメントは、コメントとして扱いません。
+- **ソースコード**(`.py` `.ts` `.go` `.sql` `.sh` など): コメントのみ。ブロックコメントは `/* */`(Swift・Rust・Kotlin・Scala・Dart では入れ子も可)、Vue の `<!-- -->`、Lua の `--[[ ]]`、Haskell の `{- -}`、Ruby の `=begin`/`=end` に対応しています。Python の docstring、JavaScript のテンプレートリテラル、シェルの引用符などの複数行文字列と、シェル・Ruby・PHP のヒアドキュメントは、コメントとして扱いません。
 - **報告はするが自動修正しない部分:** URL、Markdown のリンク先、Markdown のコードブロック(フェンス)とインラインコード、リンクや名前を持つ HTML の属性(`href` `src` `id` `class` など)、JSON のキー
 - **既定で除外:** `.git` `node_modules` `venv` `build` `dist` などのディレクトリ
 - **Git の無視対象も除外:** Git リポジトリ内のディレクトリを走査するときは、`.gitignore` などで無視されたファイルを除外します(入れ子のリポジトリも含む)。追跡済みのファイル、直接指定したファイル、直接指定したディレクトリのうち中身がすべて無視対象のものは走査します。無視対象も走査するには `--no-gitignore` を指定します。Git を実行できない場合は、警告を表示して走査します。

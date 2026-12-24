@@ -411,6 +411,10 @@ BlockComment = namedtuple("BlockComment",
                           ["open", "close", "nested", "line_start"],
                           defaults=(False, False))
 
+# 入れ子にできる /* */。SQL は方言により異なり、入れ子にできない方言で数えると
+# 後続のコードまでコメントとみなすため、通常の /* */ として扱う
+_NESTED_C_COMMENT = BlockComment("/*", "*/", nested=True)
+
 # 拡張子 → (行コメントマーカー群, ブロックコメント(1つ or 複数) or None)
 # 3つ目の要素は、行頭(字下げの直後)でのみ有効な行コメントマーカー群。
 # INI の「;」は、nginx.conf のように文の区切りにも使われるため行頭に限定する。
@@ -427,10 +431,10 @@ EXT_LANG = {
     ".go": (["//"], ("/*", "*/")), ".c": (["//"], ("/*", "*/")),
     ".h": (["//"], ("/*", "*/")), ".cpp": (["//"], ("/*", "*/")),
     ".cc": (["//"], ("/*", "*/")), ".hpp": (["//"], ("/*", "*/")),
-    ".java": (["//"], ("/*", "*/")), ".kt": (["//"], ("/*", "*/")),
-    ".swift": (["//"], ("/*", "*/")), ".rs": (["//"], ("/*", "*/")),
-    ".php": (["//", "#"], ("/*", "*/")), ".dart": (["//"], ("/*", "*/")),
-    ".cs": (["//"], ("/*", "*/")), ".scala": (["//"], ("/*", "*/")),
+    ".java": (["//"], ("/*", "*/")), ".kt": (["//"], _NESTED_C_COMMENT),
+    ".swift": (["//"], _NESTED_C_COMMENT), ".rs": (["//"], _NESTED_C_COMMENT),
+    ".php": (["//", "#"], ("/*", "*/")), ".dart": (["//"], _NESTED_C_COMMENT),
+    ".cs": (["//"], ("/*", "*/")), ".scala": (["//"], _NESTED_C_COMMENT),
     ".m": (["//"], ("/*", "*/")), ".vue": (["//"], (("/*", "*/"), ("<!--", "-->"))),
     ".scss": (["//"], ("/*", "*/")), ".less": (["//"], ("/*", "*/")),
     ".proto": (["//"], ("/*", "*/")), ".graphql": (["#"], None),
@@ -520,7 +524,9 @@ _YAML_FLOW_RE = re.compile(r"(%s|'[^']*(?:'|$))(\s*:)?|([,\[\]{}])|\s+"
                            r"|[^,\[\]{}\"'\s][^,\[\]{}]*" % _QUOTED)
 _YAML_FLOW_START_RE = re.compile(r"\s*(?:-\s+)*(?=[{\[])")
 _YAML_PLAIN_KEY_RE = re.compile(r"(?:\?\s+)?([^\s:][^:]*(?::(?=\S)[^:]*)*):(?=\s|$)")
-_PROPERTIES_SEP_RE = re.compile(r"(?<!\\)[=:]")
+# .properties のキーと区切り。区切りは「=」「:」のほか、空白だけでもよい
+_PROPERTIES_KEY_RE = re.compile(r"[ \t\f]*(?:[^\\=: \t\f]|\\.)*"
+                                r"([ \t\f]*[=:]?[ \t\f]*)")
 _FTL_KEY_RE = re.compile(r"-?[\w-]+\s*=\s*")
 _FTL_ATTR_RE = re.compile(r"\s*\.[\w-]+\s*=\s*")
 # 素のキーは最初の「:」までを一度に読む(空白の連続で計算量が2乗にならない形)
@@ -669,6 +675,12 @@ def _find_block_open(line, blocks, start, cache, unbalanced, syntax):
     return best, opened
 
 
+@functools.lru_cache(maxsize=None)
+def _nesting_re(block):
+    return re.compile("(%s)|%s" % (re.escape(block.open),
+                                   re.escape(block.close)))
+
+
 def _find_block_end(line, start, block, depth):
     """ブロックコメントの終了直後の位置と深さを返す。行内で閉じなければ -1。"""
     if block.line_start:
@@ -678,19 +690,30 @@ def _find_block_end(line, start, block, depth):
     if not block.nested:
         e = line.find(block.close, start)
         return (e + len(block.close), 0) if e != -1 else (-1, depth)
-    i = start
-    while i < len(line):
-        if line.startswith(block.close, i):
-            depth -= 1
-            i += len(block.close)
-            if depth == 0:
-                return i, 0
-        elif line.startswith(block.open, i):
-            depth += 1
-            i += len(block.open)
-        else:
-            i += 1
+    for m in _nesting_re(block).finditer(line, start):
+        depth += 1 if m.group(1) else -1
+        if depth == 0:
+            return m.end(), 0
     return -1, depth
+
+
+def _check_nesting(bodies, row, pos, opened, blocks):
+    """入れ子にできるコメントを開いたとき、(opened, blocks) を必要なら補正する。
+
+    row 行の pos は開始記号の直後。文字列の中の「/*」などを開始と誤認すると、
+    以降の正しいコメントも入れ子に数え、ファイルの残りをすべてコメントとみなして
+    しまう。最後まで閉じないときは、以降は入れ子を数えず最初の終了記号で閉じる。
+    """
+    if not opened.nested:
+        return opened, blocks
+    e, depth = _find_block_end(bodies[row], pos, opened, 1)
+    while e == -1 and row + 1 < len(bodies):
+        row += 1
+        e, depth = _find_block_end(bodies[row], 0, opened, depth)
+    if e != -1:
+        return opened, blocks
+    return (opened._replace(nested=False),
+            [b._replace(nested=False) for b in blocks])
 
 
 def _line_syntax(line, syntax):
@@ -749,6 +772,8 @@ def iter_comment_spans(bodies, lang, syntax=DEFAULT_SYNTAX):
                 break
             # Lua の --[[ は行コメント -- と同じ位置で始まるためブロックを優先する
             if bs != -1 and (lm is None or bs <= lm):
+                opened, blocks = _check_nesting(
+                    bodies, i, bs + len(opened.open), opened, blocks)
                 e, depth = _find_block_end(line, bs + len(opened.open),
                                            opened, 1)
                 if e == -1:
@@ -853,9 +878,9 @@ def mask_multiline_strings(bodies, lang, delims, syntax=DEFAULT_SYNTAX,
             opened = next((b for b in blocks if line.startswith(b.open, i)),
                           None)
             if opened:
-                active = opened
-                depth = 1
                 i += len(opened.open)
+                active, blocks = _check_nesting(bodies, row, i, opened, blocks)
+                depth = 1
                 continue
             marker = next((m for m in line_markers if line.startswith(m, i)),
                           None)
@@ -1238,6 +1263,7 @@ def locale_value_spans(bodies, ext):
             spans[i] = [(start, len(bodies[i]))]
 
     active = False   # .po の msgstr 継続行 / .properties の継続行
+    in_key = False   # .properties のキーの途中で行が続いている
     depth = 0        # YAML のフロー形式の括弧の深さ
     for i, b in enumerate(bodies):
         st = b.lstrip()
@@ -1254,11 +1280,13 @@ def locale_value_spans(bodies, ext):
             else:
                 active = False
         elif ext == ".properties":
-            if active:
+            if active and not in_key:
                 add(i, indent)
-            elif st[0] not in "#!":
-                m = _PROPERTIES_SEP_RE.search(b)
-                if m:
+            elif active or st[0] not in "#!":
+                m = _PROPERTIES_KEY_RE.match(b)
+                # 区切りの前に行末の「\\」が来たら、次の行もキーの続き
+                in_key = not m.group(1) and b[m.end():] == "\\"
+                if not in_key:
                     add(i, m.end())
             # 行末の「\\」が偶数個なら、値の一部であり継続行ではない
             slashes = len(b) - len(b.rstrip("\\"))
@@ -1369,6 +1397,14 @@ def scan_text(text, fix_punct=False):
     return out
 
 
+def _has_ignored(src, ignore):
+    """検出した文字列 src が --ignore-chars の字を含むか。
+
+    報告と修正の対象をそろえるため、scan と fix_region の両方で使う。
+    """
+    return any(ch in ignore for ch in src)
+
+
 def fix_region(text, args):
     """確実な修正を適用する(文字マップ/句読点/重複記号/誤字辞書/全角半角)。"""
     t = text
@@ -1376,7 +1412,8 @@ def fix_region(text, args):
     if args.fix_words and not args.no_typos:
         # --no-typos では語の検出を行わないため、無報告の書き換えもしない
         for w in sorted(TYPO_WORDS, key=len, reverse=True):
-            t = t.replace(w, TYPO_WORDS[w])
+            if not _has_ignored(w, ignore):
+                t = t.replace(w, TYPO_WORDS[w])
     res = []
     for ch in t:
         if ch in ignore:
@@ -1391,9 +1428,10 @@ def fix_region(text, args):
     if not args.no_typos:
         # --no-typos は検出だけでなく修正も無効化する(無報告の書き換え防止)
         for pattern, rep in _DUP_PUNCT:
-            t = pattern.sub(rep, t)
+            t = pattern.sub(lambda m, rep=rep: m.group()
+                            if _has_ignored(m.group(), ignore) else rep, t)
     if args.width:
-        t = normalize_width(t)
+        t = normalize_width(t, ignore)
     return t
 
 
@@ -1415,35 +1453,17 @@ def apply_spans(body, spans, args):
     return "".join(parts)
 
 
-def normalize_width(text):
-    """全角英数字→半角、半角カナ→全角カナ(濁点結合込み)。"""
-    res = []
-    i = 0
-    n = len(text)
-    while i < n:
-        ch = text[i]
-        if ch in _HWKANA:
-            if i + 1 < n:
-                nxt = text[i + 1]
-                if nxt == "ﾞ" and ch in _VOICED:
-                    res.append(_VOICED[ch])
-                    i += 2
-                    continue
-                if nxt == "ﾟ" and ch in _HANDAKU:
-                    res.append(_HANDAKU[ch])
-                    i += 2
-                    continue
-            res.append(_HWKANA[ch])
-            i += 1
-            continue
-        o = ord(ch)
-        if (0xFF10 <= o <= 0xFF19 or 0xFF21 <= o <= 0xFF3A
-                or 0xFF41 <= o <= 0xFF5A):
-            res.append(chr(o - 0xFEE0))
-        else:
-            res.append(ch)
-        i += 1
-    return "".join(res)
+def normalize_width(text, ignore=()):
+    """全角英数字→半角、半角カナ→全角カナ(濁点結合込み)。scan_width の候補に従う。"""
+    parts = []
+    pos = 0
+    for i, _kind, src, dst in scan_width(text):
+        if not _has_ignored(src, ignore):
+            parts.append(text[pos:i])
+            parts.append(dst)
+            pos = i + len(src)
+    parts.append(text[pos:])
+    return "".join(parts)
 
 
 def scan_words(text):
@@ -1477,10 +1497,9 @@ def scan_dup_punct(text):
 
 
 def scan_width(text):
-    """全角英数字・半角カナの報告(修正は normalize_width が行う)。
+    """全角英数字・半角カナの報告(normalize_width も、この結果に従って修正する)。
 
-    濁点・半濁点は直前のカナと結合した1件として報告し、修正結果
-    (例: ｶﾞ→ガ)と候補が食い違わないようにする。
+    濁点・半濁点は直前のカナと結合した1件(例: ｶﾞ→ガ)として扱う。
     """
     out = []
     i = 0
@@ -1667,7 +1686,7 @@ class FileScanner(object):
             for s, e in spans:
                 seg = body[s:e]
                 for col0, fkind, src, dst in scan_text(seg, self.args.punct):
-                    if src in ignore:
+                    if _has_ignored(src, ignore):
                         continue
                     findings.append(Finding(
                         i + 1, s + col0 + 1, fkind, src, dst,
@@ -1680,6 +1699,8 @@ class FileScanner(object):
                 if self.args.width:
                     extra += scan_width(seg)
                 for col0, fkind, src, dst in extra:
+                    if _has_ignored(src, ignore):
+                        continue
                     findings.append(Finding(
                         i + 1, s + col0 + 1, fkind, src, dst,
                         context_of(body, s + col0)))
@@ -1694,6 +1715,8 @@ class FileScanner(object):
                                           ("『", "』", "二重かぎ括弧"),
                                           ("（", "）", "全角丸括弧"),
                                           ("【", "】", "隅付き括弧")):
+                if _has_ignored(opener + closer, ignore):
+                    continue
                 no = text.count(opener)
                 nc = text.count(closer)
                 if no != nc:
@@ -2318,6 +2341,46 @@ def selftest():
               0)
         check("--ignore-chars の修正除外", run(
             "r.md", "关门\n", "--ignore-chars", "关", "--fix")[1], "关門\n")
+
+        # --ignore-chars は、字を含む検出のすべての種別で報告と修正の両方に効く
+        for label, text, chars, options, expected in (
+                ("全角", "Ａの１\n", "Ａ", ["--width"], "Ａの1\n"),
+                ("半角カナの濁点", "ｶﾞとｷﾞとｶ\n", "ﾞ", ["--width"], "ｶﾞとｷﾞとカ\n"),
+                ("誤字辞書", "後程、関门\n", "程", ["--fix-words"], "後程、関門\n"),
+                ("重複句読点", "です。。はい、、\n", "。", [], "です。。はい、\n")):
+            check("--ignore-chars の修正除外(%s)" % label, run(
+                "r2.md", text, "--ignore-chars", chars, "--fix", *options)[1],
+                expected)
+            check("--ignore-chars の報告除外(%s)" % label, run(
+                "r2.md", text, "--ignore-chars", chars + "门１ｶ、",
+                *options)[0], 0)
+            check("--ignore-chars なしの報告(%s)" % label, run(
+                "r2.md", text, *options)[0], 1)
+        check("--ignore-chars の報告除外(括弧)", run(
+            "r3.md", "「あ\n", "--ignore-chars", "「")[0], 0)
+
+        # .properties は空白だけでもキーと値を区切れる
+        check("--l10n .properties の空白区切り", run(
+            "g2.properties",
+            "关门 关门の値\n关\\ 门\t关=x\n  关 : 关\n关\\=门 = 关\n"
+            "关\\\n  门 关\n# 关门\n关门\n", "--l10n", "--fix")[1],
+            "关门 関門の値\n关\\ 门\t関=x\n  关 : 関\n关\\=门 = 関\n"
+            "关\\\n  门 関\n# 关门\n关门\n")
+
+        # 入れ子にできる言語では、内側の終了記号でコメントを終わらせない
+        nested = '/* あ /* い */ 关门 */ s = "关门"; /* う\n/* え\n*/ 关门\n*/ 关门\n'
+        for ext in (".swift", ".rs", ".kt", ".scala", ".dart"):
+            check("入れ子のコメント %s" % ext, run(
+                "n1" + ext, nested, "--fix")[1],
+                '/* あ /* い */ 関門 */ s = "关门"; /* う\n/* え\n*/ 関門\n'
+                '*/ 关门\n')
+        check("入れ子にできない言語", run(
+            "n2.c", "/* あ /* い */ 关门 */\n", "--fix")[1],
+            "/* あ /* い */ 关门 */\n")
+        # 閉じない「/*」があっても、残りのコードをコメントとみなさない
+        check("閉じない入れ子のコメント", run(
+            "n3.rs", '/* あ /* い */\nlet s = "关门";\n/* 关门 */\n', "--fix")[1],
+            '/* あ /* い */\nlet s = "关门";\n/* 関門 */\n')
 
         # --words の空キーは検索が終わらなくなるため拒否する
         words = os.path.join(d, "words.json")
