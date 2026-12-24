@@ -382,18 +382,52 @@ REGEX_LITERAL_EXTS = {".js", ".jsx", ".ts", ".tsx", ".vue"}
 # 複数行の引用符とヒアドキュメントを mask_shell で取り除く拡張子
 SHELL_EXTS = {".sh", ".bash", ".zsh"}
 
+# 式を埋め込める文字列の書き方。式の中には、外側と同じ引用符の文字列も書ける。
+#   opens   : 式の開始(長さはそろえる)。最後の字が「(」なら「)」、他は「}」で閉じる
+#   quotes  : 式を埋め込める引用符
+#   prefix  : 引用符の直前がこれに一致する文字列にだけ埋め込める(None なら常に可)
+#   raw     : 引用符の直前がこれに一致すれば「\\」がエスケープにならない。prefix の
+#             ない言語では、式も埋め込めない
+#   doubled : 式の開始ではなく、ただの字を表す重ね書き。これがある言語では、
+#             「\\」を付けても式の開始を打ち消せない
+#   format  : 式の後の「:」から先が書式になる
+#   ruby    : Ruby の % 記法(%(…) など)と正規表現も文字列として読む
+Interpolation = namedtuple("Interpolation",
+                           ["opens", "quotes", "prefix", "raw", "doubled",
+                            "format", "ruby"],
+                           defaults=(None, None, None, False, False))
+_JS_TEMPLATE = Interpolation(("${",), "`")
+INTERPOLATIONS = {
+    # f-string と t-string。同じ引用符を使えるのは 3.12 から
+    ".py": Interpolation(("{",), "\"'", re.compile(
+        r"(?<!\w)(?:[fFtT][rR]?|[rR][fFtT])$"), None, "{{", True),
+    ".js": _JS_TEMPLATE, ".jsx": _JS_TEMPLATE,
+    ".ts": _JS_TEMPLATE, ".tsx": _JS_TEMPLATE, ".vue": _JS_TEMPLATE,
+    ".kt": Interpolation(("${",), '"'),
+    ".swift": Interpolation(("\\(",), '"', raw=re.compile(r"#$")),
+    ".dart": Interpolation(("${",), "\"'", raw=re.compile(r"(?<!\w)r$")),
+    ".scala": Interpolation(("${",), '"', re.compile(r"(?<!\w)[^\W\d]\w*$"),
+                            None, "$$"),
+    ".cs": Interpolation(("{",), '"', re.compile(r"\$@?$|@\$$"),
+                         re.compile(r"@\$?$"), "{{", True),
+    ".rb": Interpolation(("#{",), "\"`", ruby=True),
+    ".php": Interpolation(("{$", "${"), '"'),
+    ".scss": Interpolation(("#{",), "\"'"),
+}
+
 # 開始と終了で記号が異なる複数行文字列
 _STRING_CLOSERS = {"[[": "]]", "[=[": "]=]", "[==[": "]==]"}
 
 # 言語ごとの、コメント開始と引用符の規則。
 #   word_start : 「#」をコメントとみなす直前の字(空白と行頭は常に可)。
 #                None なら語の途中でもよい
-#   attribute  : 「#[」をコメントとみなさない(PHP の属性)
+#   not_before : 直後にこの字が続く「#」は、コメントとみなさない(PHP の属性「#[」、
+#                Ruby の式の埋め込み「#{」)
 #   raw_quotes : 中の「\\」がエスケープにならない引用符
 #   maybe_escaped : raw_quotes の例外として「\\'」を使う方言がある(MySQL など)
 Syntax = namedtuple("Syntax",
-                    ["word_start", "attribute", "raw_quotes", "maybe_escaped"],
-                    defaults=(None, False, "", False))
+                    ["word_start", "not_before", "raw_quotes", "maybe_escaped"],
+                    defaults=(None, None, "", False))
 DEFAULT_SYNTAX = Syntax()
 _SHELL_SYNTAX = Syntax(word_start=";&|()<>`", raw_quotes="'")
 SYNTAX = {
@@ -401,7 +435,8 @@ SYNTAX = {
     ".yml": Syntax(word_start="", raw_quotes="'"),
     ".yaml": Syntax(word_start="", raw_quotes="'"),
     ".toml": Syntax(raw_quotes="'"),
-    ".php": Syntax(attribute=True),
+    ".php": Syntax(not_before="["),
+    ".rb": Syntax(not_before="{"),
     ".sql": Syntax(raw_quotes="'\"", maybe_escaped=True),
 }
 
@@ -526,8 +561,15 @@ _JS_REGEX_BEFORE_RE = re.compile(
     r"(?:^|[(,=:\[!&|?;{+*%~^-]|=>|(?<![\w$.])(?:return|typeof|case|in|of|delete|void"
     r"|throw|new|else|do|instanceof|yield|await))$")
 _JS_REGEX_MAX = 1000   # 照合する最大の長さ(長い行で2乗時間にしない)
-# Python の f-string と t-string の接頭辞(引用符の直前の3文字と照合する)
-_FSTRING_PREFIX_RE = re.compile(r"(?<!\w)(?:[fFtT][rR]?|[rR][fFtT])$")
+# Ruby の % 記法。種類の字を省けるのは、剰余と紛れない記号のときに限る
+_RUBY_PERCENT_RE = re.compile(r"%([qQwWiIrsx](?=[^\w\s])|(?=[(\[{<|!/]))(.)")
+# Ruby の % 記法と正規表現の直前に来うる字・語。値の後なら剰余か除算、「:/」は
+# シンボル、「?/」は文字。「puts %(…)」のような、名前と空白の後も文字列とみなす
+_RUBY_LITERAL_BEFORE_RE = re.compile(
+    r"(?:^|[(,=\[!&|;{+*~^<>-])\s*$|[:?]\s+$"
+    r"|(?<![\w$@:.])(?:if|elsif|unless|while|until|when|case|in|and|or|not|return"
+    r"|then|else|do)\s+$"
+    r"|(?<![\w$@:])([^\W\d]\w*[?!]?)\s+$")
 # バックスラッシュで引用符をエスケープする SQL 方言の書き方('it\\'s' など)
 _SQL_ESCAPE_RE = re.compile(r"\\['\"]\w")
 
@@ -595,7 +637,8 @@ def _is_comment_start(line, i, marker, syntax=DEFAULT_SYNTAX):
         if (syntax.word_start is not None and prev is not None
                 and not prev.isspace() and prev not in syntax.word_start):
             return False
-        if syntax.attribute and i + 1 < len(line) and line[i + 1] == "[":
+        if (syntax.not_before and i + 1 < len(line)
+                and line[i + 1] == syntax.not_before):
             return False
     return True
 
@@ -829,58 +872,171 @@ def _js_regex_end(line, i):
     return m.end() if m else -1
 
 
-def _fstring_end(line, i):
-    """line[i] の引用符で始まる Python の f-string の直後の位置を返す。
+# 読んでいる文字列や式。
+#   kind      : f=式を埋め込める文字列, s=ほかの文字列, {=式, :=書式, (=式の中の括弧
+#   closer    : 終わりの記号
+#   escape    : 次の字と合わせて読み飛ばす記号(なければ None)
+#   nest      : 中で対になっていれば数える括弧(Ruby の %(…) など)
+#   width     : 開始の記号の長さ
+#   multiline : 行をまたげる
+#   masked    : 式がなくても、行単位の判定では読めないため取り除く
+_Text = namedtuple("_Text", ["kind", "closer", "escape", "nest", "width",
+                             "multiline", "masked"],
+                   defaults=(None, None, 1, True, False))
 
-    3.12 からは、f"{d["key"]}" のように式の中で同じ引用符を使える。この行の中で
-    閉じなければ -1 を返す。
+
+def _ruby_literal_at(line, i):
+    """line[i] で始まる Ruby の % 記法か正規表現を _Text で返す。なければ None。"""
+    m = _RUBY_PERCENT_RE.match(line, i) if line[i] == "%" else None
+    if line[i] == "%" and not m:
+        return None
+    before = _RUBY_LITERAL_BEFORE_RE.search(line[max(0, i - 32):i])
+    if not before:
+        return None
+    if not m:
+        # 名前の後の「/」は、直後が空白なら除算
+        if before.group(1) and line[i + 1:i + 2].isspace():
+            return None
+        return _Text("f", "/", "\\", multiline=False, masked=True)
+    kind, opener = m.groups()
+    pair = "([{<".find(opener)
+    return _Text("s" if kind and kind in "qwis" else "f",
+                 ")]}>"[pair] if pair != -1 else opener, "\\",
+                 opener if pair != -1 else None, m.end() - i, True, True)
+
+
+def _string_at(line, i, delims, rule, syntax):
+    """line[i] で始まる文字列を _Text で返す。文字列の開始でなければ None。"""
+    if rule.ruby and line[i] in "%/":
+        return _ruby_literal_at(line, i)
+    if line[i] not in "\"'" and line[i] not in rule.quotes:
+        return None
+    delim = next((d for d in delims if line.startswith(d, i)), line[i])
+    before = line[max(0, i - 32):i]
+    raw = rule.raw.search(before) if rule.raw else None
+    if rule.prefix:
+        embeds = rule.prefix.search(before) is not None
+    else:
+        embeds = raw is None and delim[0] in rule.quotes
+    escape = "\\"
+    if raw and "@" in raw.group():   # C# の @"…"。「""」が引用符を表す
+        delim, escape = '"', '""'
+    elif raw or not delims.get(delim, delim not in syntax.raw_quotes):
+        escape = None
+    return _Text("f" if embeds else "s", delim, escape, None, len(delim),
+                 delim in delims, embeds and rule.prefix is not None)
+
+
+def _interpolated_end(bodies, row, i, delims, rule, lang, syntax,
+                      regex_literals=False):
+    """式を埋め込める文字列の終わりを探す。
+
+    bodies[row][i] はその開始の記号。"${d["key"]}" のように式の中で同じ引用符を
+    使えるため、入れ子を数える。戻り値は (閉じたか, 行, 桁, 式があるか,
+    式の中のコメントの (行, 開始, 終了))。閉じたときの位置は文字列の直後、
+    閉じないときは読むのをやめた所を指す。複数行にできない文字列は、式の途中で
+    だけ行をまたげる。
     """
-    # 入れ子の [種類, 引用符]。種類は f=f-string, s=文字列, {=式, :=書式, (=括弧
-    stack = [("f", line[i])]
-    i += 1
-    n = len(line)
-    while i < n:
-        c = line[i]
-        kind, quote = stack[-1]
-        if kind in "fs":
-            if c == "\\" and (kind == "s" or line[i + 1:i + 2] not in ("{", "}")):
-                i += 2
-                continue
-            if c == quote:
-                stack.pop()
-                if not stack:
-                    return i + 1
-            elif kind == "f" and c == "{":
-                if line.startswith("{{", i):
+    line_markers, blocks = lang[0], _block_comments(lang[1])
+    # 式の中はコードと分かっているので、「#{」も文法どおりコメントとして読む
+    code_syntax = syntax._replace(not_before=None)
+    comments = []
+    stack = [_string_at(bodies[row], i, delims, rule, syntax)]
+    found = stack[0].masked
+    i += stack[0].width
+    while True:
+        line = bodies[row]
+        n = len(line)
+        while i < n:
+            c = line[i]
+            kind, closer, escape, nest = stack[-1][:4]
+            if kind in "fs":
+                if kind == "f" and rule.doubled and line.startswith(
+                        rule.doubled, i):
+                    i += len(rule.doubled)
+                elif kind == "f" and line.startswith(rule.opens, i):
+                    i += len(rule.opens[0])
+                    stack.append(_Text("{", ")" if line[i - 1] == "(" else "}"))
+                    found = True
+                elif escape and line.startswith(escape, i):
+                    literal = (kind == "f" and rule.doubled
+                               and line.startswith(rule.opens, i + 1))
+                    i += 1 if literal else 2
+                elif line.startswith(closer, i):
+                    i += len(closer)
+                    stack.pop()
+                    if not stack:
+                        return True, row, i, found, comments
+                elif c == nest:
+                    stack.append(stack[-1])
                     i += 1
                 else:
-                    stack.append(("{", ""))
-        elif kind == ":":
-            if c == "{":
-                stack.append(("{", ""))
-            elif c == "}":
+                    i += 1
+                continue
+            if kind == ":":
+                if c == "{":
+                    stack.append(_Text("{", "}"))
+                elif c == "}":
+                    stack.pop()
+                i += 1
+                continue
+            inner = _string_at(line, i, delims, rule, syntax)
+            if inner:
+                stack.append(inner)
+                i += inner.width
+                continue
+            opened = next((b for b in blocks if not b.line_start
+                           and line.startswith(b.open, i)), None)
+            if opened:
+                e, _ = _find_block_end(line, i + len(opened.open), opened, 1)
+                if e == -1:
+                    return False, row, n, found, comments
+                comments.append((row, i, e))
+                i = e
+                continue
+            if any(line.startswith(m, i)
+                   and _is_comment_start(line, i, m, code_syntax)
+                   for m in line_markers):
+                comments.append((row, i, n))
+                break   # 式は次の行へ続く
+            if regex_literals and c == "/":
+                e = _js_regex_end(line, i)
+                if e != -1:
+                    i = e
+                    continue
+            if c in "([{":
+                stack.append(_Text("(", ")]}"["([{".index(c)]))
+            elif c == closer:
                 stack.pop()
-        elif c in "\"'":
-            is_f = _FSTRING_PREFIX_RE.search(line[max(0, i - 3):i])
-            stack.append(("f" if is_f else "s", c))
-        elif c in "([{":
-            stack.append(("(", ""))
-        elif c in ")]}":
-            stack.pop()
-        elif c == ":" and kind == "{":
-            stack[-1] = (":", "")
-        elif c == "#":
-            return -1   # 式の中のコメント。式は次の行へ続く
-        i += 1
-    return -1
+            elif c in ")]}":
+                return False, row, i, found, comments
+            elif c == ":" and kind == "{" and rule.format:
+                stack[-1] = _Text(":", "}")
+            i += 1
+        # =begin などの行まで来たら、文字列の開始を読み違えている
+        if (row + 1 == len(bodies) or not stack[-1].multiline
+                or any(b.line_start and _matches_line_start(bodies[row + 1], m)
+                       for b in blocks for m in (b.open, b.close))):
+            return False, row, n, found, comments
+        row += 1
+        i = 0
+
+
+def _blank(chars, start, end, comments, row):
+    """字のリスト chars の範囲を空白にする。row 行にある comments は残す。"""
+    kept = [(s, chars[s:e]) for r, s, e in comments if r == row]
+    chars[start:end] = " " * (end - start)
+    for s, text in kept:
+        chars[s:s + len(text)] = text
 
 
 def mask_multiline_strings(bodies, lang, delims, syntax=DEFAULT_SYNTAX,
-                           regex_literals=False, fstrings=False):
-    """複数行文字列を空白に置き換えた行を返す(桁位置は維持する)。
+                           regex_literals=False, interpolation=None):
+    """複数行文字列と、式を埋め込んだ文字列を空白に置き換えた行を返す。
 
     行単位の引用符判定では、複数行文字列の中の # や // をコメントと誤認して
-    実行時の文字列を書き換えてしまうため、コメント抽出の前に取り除く。
+    実行時の文字列を書き換えてしまうため、コメント抽出の前に取り除く。式の中に
+    外側と同じ引用符がある文字列も同じ理由で取り除く。桁位置は維持する。
     delims は {区切り: バックスラッシュエスケープの有無}。
 
     ファイルの終わりまで閉じない区切りは文字列の開始ではない(JSX の本文にある
@@ -895,6 +1051,11 @@ def mask_multiline_strings(bodies, lang, delims, syntax=DEFAULT_SYNTAX,
     active = None
     depth = 0
     row = 0
+    rule = interpolation
+    # 式を埋め込んだ文字列を探し始める位置。閉じないと分かった範囲を何度も
+    # 調べると、長い行やファイルで2乗時間になる
+    resume = (0, 0)
+    bodies = list(bodies)
     while row < len(bodies):
         line = bodies[row]
         row_state = (in_str, opened_at, active, depth)
@@ -904,7 +1065,6 @@ def mask_multiline_strings(bodies, lang, delims, syntax=DEFAULT_SYNTAX,
         quote = None
         quote_pos = 0
         dead = ""   # この行では文字列の開始とみなさない引用符
-        try_fstrings = fstrings
         while i < n or quote:
             if i >= n:
                 # 行末まで閉じない引用符は文字列ではない(JSX の Don't など)。
@@ -944,6 +1104,30 @@ def mask_multiline_strings(bodies, lang, delims, syntax=DEFAULT_SYNTAX,
                     quote = None
                 i += 1
                 continue
+            if rule and (row, i) >= resume:
+                string = _string_at(line, i, delims, rule, syntax)
+                if string and (string.kind == "f" or string.masked):
+                    closed, end_row, end, found, comments = _interpolated_end(
+                        bodies, row, i, delims, rule, lang, syntax,
+                        regex_literals)
+                    if not closed:
+                        resume = (end_row, end)
+                    elif end_row > row:
+                        # 続きの行は、読み直しても文字列の途中と分かるように、
+                        # 元の行も書き換えておく
+                        _blank(chars, i, n, comments, row)
+                        for k in range(row, end_row + 1):
+                            body = list(bodies[k])
+                            _blank(body, i if k == row else 0,
+                                   end if k == end_row else len(body),
+                                   comments, k)
+                            bodies[k] = "".join(body)
+                        i = n
+                        continue
+                    elif found:
+                        _blank(chars, i, end, comments, row)
+                        i = end
+                        continue
             opener = next((d for d in delims if line.startswith(d, i)), None)
             if opener and (opener not in ignored or (row, i) < ignored[opener]):
                 for k in range(i, i + len(opener)):
@@ -974,15 +1158,6 @@ def mask_multiline_strings(bodies, lang, delims, syntax=DEFAULT_SYNTAX,
                         chars[k] = " "
                     i = e
                     continue
-            if (try_fstrings and line[i] in "\"'"
-                    and _FSTRING_PREFIX_RE.search(line[max(0, i - 3):i])):
-                e = _fstring_end(line, i)
-                if e != -1:
-                    for k in range(i, e):
-                        chars[k] = " "
-                    i = e
-                    continue
-                try_fstrings = False   # 長い行で何度も行末まで調べない
             if line[i] in "\"'" and line[i] not in dead:
                 quote = line[i]
                 quote_pos = i
@@ -1100,7 +1275,7 @@ def mask_shell(bodies):
     return out
 
 
-def mask_heredocs(bodies, ext):
+def mask_heredocs(bodies, lang, ext):
     """Ruby と PHP のヒアドキュメントの中身を空行に置き換えた行を返す。
 
     中身は実行時のデータなので、# で始まる行をコメントとして書き換えない。
@@ -1125,7 +1300,9 @@ def mask_heredocs(bodies, ext):
         i += 1
         if "<<" not in line:
             continue
-        comment = find_marker(line, "#", 0, syntax=syntax)
+        masked = mask_multiline_strings([line], lang, {}, syntax,
+                                        interpolation=INTERPOLATIONS[ext])
+        comment = find_marker(masked[0], "#", 0, syntax=syntax)
         for m in (_PHP_HEREDOC_RE if is_php else _RUBY_HEREDOC_RE).finditer(line):
             if comment != -1 and m.start() > comment:
                 break
@@ -1141,16 +1318,17 @@ def mask_heredocs(bodies, ext):
 
 
 def mask_strings(bodies, lang, ext):
-    """コメント抽出の前に、行をまたぐ文字列を拡張子に応じて取り除く。"""
+    """コメント抽出の前に、行単位では読めない文字列を拡張子に応じて取り除く。"""
     syntax = SYNTAX.get(ext, DEFAULT_SYNTAX)
     if ext in SHELL_EXTS:
         return mask_shell(bodies)
     if ext in (".rb", ".php"):
-        return mask_heredocs(bodies, ext)
-    delims = MULTILINE_STRINGS.get(ext)
-    if delims:
+        bodies = mask_heredocs(bodies, lang, ext)
+    delims = MULTILINE_STRINGS.get(ext, {})
+    interpolation = INTERPOLATIONS.get(ext)
+    if delims or interpolation:
         return mask_multiline_strings(bodies, lang, delims, syntax,
-                                      ext in REGEX_LITERAL_EXTS, ext == ".py")
+                                      ext in REGEX_LITERAL_EXTS, interpolation)
     return bodies
 
 
@@ -2725,6 +2903,70 @@ def selftest():
                 ('x = f"{d[  # 关\n', 'x = f"{d[  # 関\n')):
             check("f-string %r" % text, run("t1.py", text, "--fix")[1], expected)
 
+        # 式を埋め込んだ文字列。外側と同じ引用符が式の中にあっても、文字列の中は
+        # 書き換えず、後ろのコメントだけを直す
+        for ext, code in (
+                (".kt", 'a = "${d["//关"]}//关"'),
+                (".kt", 'a = "${if (b) "/*关" else "\\"${e["//关"]}"}"'),
+                (".kt", 'a = "${c == \'"\'}//关"'),
+                (".kt", 'a = "\\${" + "${"'),
+                (".kt", 'a = """\n${if (b) """//关""" else ""}\n//关"""'),
+                (".swift", 'a = "\\(f(x, y: "//关"))//关"'),
+                (".swift", 'a = "\\\\(" + #"\\("#'),
+                (".dart", "a = '${d['//关']}' \"${d[\"//关\"]}\""),
+                (".dart", "a = r'${'"),
+                (".scala", 'a = s"$${ ${d("//关")}" + "${"'),
+                (".cs", 'a = $"{{{(b ? "//关" : "x"),5:N2}//关"'),
+                (".cs", 'a = $@"C:\\{d["//关"]}""//关\\"'),
+                (".cs", 'a = "{" + d["//关"]'),
+                (".scss", '$a: "#{map-get($m, "//关")}";'),
+                (".js", 'a = `${b ? `//关` : ""}//关`'),
+                (".ts", 'a = `\n${b.map(x => `\n//关 ${x}\n`).join("`")}\n//关`'),
+                (".jsx", "a = `${ // it's `\n b.replace(/`/g, '}')}//关`"),
+                (".vue", "a = `${{b: '}'}[`//关`]}`; c = `\\${`"),
+                (".php", '$a = "{$d["//关"]}${d["//关"]}//关";'),
+                (".py", 'a = f"""\n{d["""#关"""]}\n#关"""')):
+            mark = "#" if ext == ".py" else "//"
+            check("埋め込み式 %s %s" % (ext, code),
+                  run("t1" + ext, "%s %s 关\n" % (code, mark), "--fix")[1],
+                  "%s %s 関\n" % (code, mark))
+        check("埋め込み式 .rb", run(
+            "t1.rb", 'a = "#{d.map { |x| "#关#{x}" }}#关" # 关\n'
+                     'b = `ls #{d["#关"]}` + \'#{\' # 关\n'
+                     'c("#{d["#k"]}", <<~EOS) # 关\n#关\nEOS\n', "--fix")[1],
+            'a = "#{d.map { |x| "#关#{x}" }}#关" # 関\n'
+            'b = `ls #{d["#关"]}` + \'#{\' # 関\n'
+            'c("#{d["#k"]}", <<~EOS) # 関\n#关\nEOS\n')
+        # Ruby の % 記法と正規表現の中は書き換えない。剰余・除算・シンボルを文字列の
+        # 開始と読み違えて、後ろのコメントを見落とすこともない
+        for code in (
+                'a = %(#{x} 关 (#关) #{d["#关"]} #关)', "a = %w[#关 关] + %q(#{关)",
+                "a = %W[\n  #关\n  #{x}关\n]", "a = b.sub(/[^#]关#{c}#关/, %|#关|)",
+                "puts %r{#关}, /#{x}关/ if / #关/ =~ y", "a = b.size / 2", "a = 9 % (2)",
+                "a = b.reduce(:/)", "a = b[0] / c / 2"):
+            check("Ruby の文字列 " + code,
+                  run("t1.rb", code + " # 关/)\n", "--fix")[1], code + " # 関/)\n")
+        check("Ruby の閉じない % 記法", run(
+            "t1.rb", "a %(b # 关\n=begin\n关)\n=end\nc = 1 # 关\n", "--fix")[1],
+            "a %(b # 関\n=begin\n関)\n=end\nc = 1 # 関\n")
+
+        # 式は次の行へ続いてもよい。式の中の本物のコメントは直す
+        for name, text, expected in (
+                ("t1.kt", 'a = "${if (b) "//关" // 关\n  else "//关"}//关" // 关\n',
+                 'a = "${if (b) "//关" // 関\n  else "//关"}//关" // 関\n'),
+                ("t1.rb", 'a = "#{b("#关", # 关\n  "#关")}#关" # 关\n',
+                 'a = "#{b("#关", # 関\n  "#关")}#关" # 関\n'),
+                ("t1.py", 'a = f"{b["#关",  # 关\n  "#关"]}#关" # 关\n',
+                 'a = f"{b["#关",  # 関\n  "#关"]}#关" # 関\n'),
+                ("t1.js", 'a = `//关\n${b(`//关`, /* 关 */ // 关`\n`//关`)}//关`; // 关\n',
+                 'a = `//关\n${b(`//关`, /* 関 */ // 関`\n`//关`)}//关`; // 関\n')):
+            check("行をまたぐ埋め込み式 " + name, run(name, text, "--fix")[1],
+                  expected)
+        # 式が閉じないときは、行単位の判定に戻して後ろのコメントを見落とさない
+        check("閉じない埋め込み式", run(
+            "t1.js", "a = `${`; // 关\nb = `${)`; // 关\n", "--fix")[1],
+            "a = `${`; // 関\nb = `${)`; // 関\n")
+
         # 中国語ロケールのディレクトリの中から「.」を走査しても除外する
         for sub, expected in (("zh-Hans.lproj", 0), ("zh-tools", 1)):
             os.makedirs(os.path.join(d, sub))
@@ -3083,6 +3325,14 @@ def selftest():
         subtract_ranges([(n, n + 2) for n in range(0, 300000, 3)],
                         [(n, n + 1) for n in range(0, 300000, 3)])
         mask_strings(['f"{(' * 100000, 'f"{x}"' * 50000], EXT_LANG[".py"], ".py")
+        for text in ("`${" * 100000, "`${)" * 80000, "`${`" * 80000,
+                     "`${x}` " * 50000, "`\n${" * 50000, "`${)\n" * 50000):
+            mask_strings(text.split("\n"), EXT_LANG[".js"], ".js")
+            mask_strings(text.replace("`", '"').split("\n"), EXT_LANG[".kt"],
+                         ".kt")
+        for text in ("=%(" * 100000, "=%(\n" * 60000, "=/" * 150000, "a /b\n" * 60000,
+                     "=%(#{" * 60000, "=%w(" * 80000):
+            mask_strings(text.split("\n"), EXT_LANG[".rb"], ".rb")
         a = argparse.Namespace(fix_words=False, punct=False, width=False,
                                no_typos=False, ignore_chars=set())
         apply_spans("关" * 300000, [(n, n + 1) for n in range(0, 300000, 2)], a)
