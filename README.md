@@ -77,7 +77,7 @@ A common tip is to save a file as Shift-JIS and treat garbled characters as non-
 |---|---|
 | `--fix` | Apply fixes to files (without it, the tool only reports) |
 | `--diff` | Show proposed fixes as a unified diff |
-| `--backup` | With `--fix`, keep `<file>.bak-ja-kanji-lint` |
+| `--backup` | With `--fix`, keep `<file>.bak-ja-kanji-lint`. Existing backups are never overwritten; later ones are numbered, such as `<file>.1.bak-ja-kanji-lint` |
 | `--fix-words` | With `--fix`, also apply word-level typo fixes |
 | `--width` | Report and fix full-width alphanumerics and half-width kana |
 | `--no-typos` | Turn off word, punctuation, particle, and bracket checks and their fixes |
@@ -87,7 +87,7 @@ A common tip is to save a file as Shift-JIS and treat garbled characters as non-
 | `--fail-on KINDS` | Exit 1 only for these comma-separated kinds, for example `fix,suspicious` |
 | `--json` | Print JSON to stdout, with diffs and backup notices on stderr |
 | `--include-strings` | Scan whole code lines, including string literals |
-| `--all` | Treat other text files as documents (binary files and backups are skipped) |
+| `--all` | Treat other text files as documents (binary files, files that cannot be decoded, and backups are skipped) |
 | `--ext .tex .org` | Scan more extensions as documents |
 | `--exclude dir1 dir2` | Exclude more directory names |
 | `--no-gitignore` | Also scan files ignored by Git |
@@ -99,16 +99,17 @@ A common tip is to save a file as Shift-JIS and treat garbled characters as non-
 
 Put paths before `--ext` and `--exclude`, because those options accept several values.
 
-Exit codes are `0` for no findings, `1` for findings, and `2` for errors such as a missing path, an unreadable file, or a fix that could not be written. The code reflects the state before fixes, so a successful `--fix` still exits `1`.
+Exit codes are `0` for no findings, `1` for findings, and `2` for errors such as a missing path, an unreadable file or directory, or a fix that could not be written. The code reflects the state before fixes, so a successful `--fix` still exits `1`.
 
 ### What gets scanned
 
 - **Documents** (`.md`, `.txt`, `.html`, `.json`, `.csv`, and others): the whole file.
-- **Source code** (`.py`, `.ts`, `.go`, `.sql`, `.sh`, and others): comments only. Block comments include `/* */`, Vue `<!-- -->`, Lua `--[[ ]]`, Haskell `{- -}`, and Ruby `=begin`/`=end`. Multi-line strings such as Python docstrings and JavaScript template literals, and shell here-documents, are not treated as comments.
-- **Reported but never auto-fixed:** URLs, Markdown link targets and code, HTML `href`/`src` values, and JSON keys.
+- **Source code** (`.py`, `.ts`, `.go`, `.sql`, `.sh`, and others): comments only. Block comments include `/* */`, Vue `<!-- -->`, Lua `--[[ ]]`, Haskell `{- -}`, and Ruby `=begin`/`=end`. Multi-line strings such as Python docstrings, JavaScript template literals, and quoted shell strings, and here-documents in shell, Ruby, and PHP, are not treated as comments.
+- **Reported but never auto-fixed:** URLs, Markdown link targets, fenced and inline code in Markdown, HTML attributes that hold links or names (such as `href`, `src`, `id`, and `class`), and JSON keys.
 - **Skipped by default:** directories such as `.git`, `node_modules`, `venv`, `build`, and `dist`.
-- **Files ignored by Git are skipped** when you scan a directory in a Git repository, including nested repositories. Tracked files are still scanned, and so is any file or directory you pass directly. Use `--no-gitignore` to scan ignored files. If Git cannot run, the tool prints a warning and scans them.
-- **Chinese documents are skipped** when the file name has a token such as `zh`, `zh-CN`, or `cn`, or when a document has no kana and 10 or more Chinese-related characters. Use `--no-skip-zh` to scan them.
+- **Files ignored by Git are skipped** when you scan a directory in a Git repository, including nested repositories. Tracked files are still scanned, and so is any file you pass directly, or a directory you pass directly whose contents are all ignored. Use `--no-gitignore` to scan ignored files. If Git cannot run, the tool prints a warning and scans them.
+- **Symbolic links are not followed** when you scan a directory, so `--fix` does not change files outside it. A link you pass directly is followed.
+- **Chinese documents are skipped** when the file name has a token such as `zh`, `zh-CN`, or `cn`, or when a document has no kana and 10 or more Chinese characters. Characters that are also common in Japanese, such as `机` and `澤`, count only inside Chinese words. Use `--no-skip-zh` to scan them.
 
 ### Using it in CI
 
@@ -139,7 +140,8 @@ Character mappings live in `ja_kanji_lint.py`. `_MAP_SRC` holds auto-fixes, and 
 
 - A clean result does not prove that a text has no Chinese. Characters shared by both languages, and Taiwanese forms that are not in the tables, are not reported.
 - The tool maps characters and does not translate words. For example, `软件` becomes `軟件`, not `ソフトウェア`.
-- Comment detection is heuristic. A line with an odd number of quotes can make it treat string contents as a comment.
+- Comment detection is heuristic. A line with an odd number of quotes, or a multi-line string in a language not listed above, such as Rust, can make it treat string contents as a comment.
+- In Markdown, code blocks marked only by indentation are not recognized as code, so `--fix` can change them.
 - Binary documents such as `.docx`, `.pdf`, and `.pptx` are not supported. Export them to text first.
 - Always review `--diff` before running `--fix`.
 
@@ -224,7 +226,7 @@ python3 ja_kanji_lint.py locales/ja --l10n
 |---|---|
 | `--fix` | 修正をファイルに適用する(指定しなければ報告のみ) |
 | `--diff` | 修正案を unified diff で表示する |
-| `--backup` | `--fix` 時に `<file>.bak-ja-kanji-lint` を残す |
+| `--backup` | `--fix` 時に `<file>.bak-ja-kanji-lint` を残す。既存のバックアップは上書きせず、2つ目以降は `<file>.1.bak-ja-kanji-lint` のように番号を付ける |
 | `--fix-words` | `--fix` 時に誤字辞書の修正も適用する |
 | `--width` | 全角英数字と半角カナを検出・修正する |
 | `--no-typos` | 誤字・重複記号・助詞重複・括弧不一致の検出と修正を無効にする |
@@ -234,7 +236,7 @@ python3 ja_kanji_lint.py locales/ja --l10n
 | `--fail-on KINDS` | 指定した種別(カンマ区切り)のときだけ終了コード 1 にする(例: `fix,suspicious`) |
 | `--json` | JSON を標準出力に出す(diff とバックアップ通知は標準エラー出力) |
 | `--include-strings` | コード行全体(文字列リテラルを含む)を走査する |
-| `--all` | その他のテキストファイルも文書として走査する(バイナリとバックアップは除外) |
+| `--all` | その他のテキストファイルも文書として走査する(バイナリ、デコードできないファイル、バックアップは除外) |
 | `--ext .tex .org` | 文書として走査する拡張子を追加する |
 | `--exclude dir1 dir2` | 除外するディレクトリ名を追加する |
 | `--no-gitignore` | Git の無視対象も走査する |
@@ -246,16 +248,17 @@ python3 ja_kanji_lint.py locales/ja --l10n
 
 `--ext` と `--exclude` は複数の値を受け取るため、パスはこれらより前に指定してください。
 
-終了コードは `0`=検出なし、`1`=検出あり、`2`=エラー(存在しないパス、読み取れないファイル、修正を書き込めないファイルなど)です。修正前の状態を反映するため、`--fix` が成功しても `1` を返します。
+終了コードは `0`=検出なし、`1`=検出あり、`2`=エラー(存在しないパス、読み取れないファイルやディレクトリ、修正を書き込めないファイルなど)です。修正前の状態を反映するため、`--fix` が成功しても `1` を返します。
 
 ### 走査の範囲
 
 - **ドキュメント**(`.md` `.txt` `.html` `.json` `.csv` など): ファイル全体
-- **ソースコード**(`.py` `.ts` `.go` `.sql` `.sh` など): コメントのみ。ブロックコメントは `/* */`、Vue の `<!-- -->`、Lua の `--[[ ]]`、Haskell の `{- -}`、Ruby の `=begin`/`=end` に対応しています。Python の docstring や JavaScript のテンプレートリテラルなどの複数行文字列と、シェルのヒアドキュメントは、コメントとして扱いません。
-- **報告はするが自動修正しない部分:** URL、Markdown のリンク先とコード、HTML の `href`/`src`、JSON のキー
+- **ソースコード**(`.py` `.ts` `.go` `.sql` `.sh` など): コメントのみ。ブロックコメントは `/* */`、Vue の `<!-- -->`、Lua の `--[[ ]]`、Haskell の `{- -}`、Ruby の `=begin`/`=end` に対応しています。Python の docstring、JavaScript のテンプレートリテラル、シェルの引用符などの複数行文字列と、シェル・Ruby・PHP のヒアドキュメントは、コメントとして扱いません。
+- **報告はするが自動修正しない部分:** URL、Markdown のリンク先、Markdown のコードブロック(フェンス)とインラインコード、リンクや名前を持つ HTML の属性(`href` `src` `id` `class` など)、JSON のキー
 - **既定で除外:** `.git` `node_modules` `venv` `build` `dist` などのディレクトリ
-- **Git の無視対象も除外:** Git リポジトリ内のディレクトリを走査するときは、`.gitignore` などで無視されたファイルを除外します(入れ子のリポジトリも含む)。追跡済みのファイルと、直接指定したファイルやディレクトリは走査します。無視対象も走査するには `--no-gitignore` を指定します。Git を実行できない場合は、警告を表示して走査します。
-- **中国語文書の自動除外:** ファイル名に `zh` `zh-CN` `cn` などの区切りを含むものと、かなが1文字もなく中国語系の字が10件以上ある文書は除外します。走査するには `--no-skip-zh` を指定します。
+- **Git の無視対象も除外:** Git リポジトリ内のディレクトリを走査するときは、`.gitignore` などで無視されたファイルを除外します(入れ子のリポジトリも含む)。追跡済みのファイル、直接指定したファイル、直接指定したディレクトリのうち中身がすべて無視対象のものは走査します。無視対象も走査するには `--no-gitignore` を指定します。Git を実行できない場合は、警告を表示して走査します。
+- **シンボリックリンクはたどらない:** ディレクトリの走査では、`--fix` がその外のファイルを変更しないよう、リンクをたどりません。直接指定したリンクはたどります。
+- **中国語文書の自動除外:** ファイル名に `zh` `zh-CN` `cn` などの区切りを含むものと、かなが1文字もなく中国語系の字が10件以上ある文書は除外します。`机` や `澤` のように日本語でもよく使う字は、中国語の語に含まれるときだけ数えます。走査するには `--no-skip-zh` を指定します。
 
 ### CI での利用
 
@@ -286,7 +289,8 @@ python3 ja_kanji_lint.py path/to/project --words typos.json --fix --fix-words
 
 - 検出なしの結果は、中国語が含まれないことの証明にはなりません。日中共通の字や、対応表にない台湾の字形は報告されません。
 - 字の対応のみを扱い、単語は翻訳しません。たとえば `软件` は `ソフトウェア` ではなく `軟件` になります。
-- コメント検出はヒューリスティクスです。引用符の個数が奇数の行では、文字列の中身をコメントとして扱うことがあります。
+- コメント検出はヒューリスティクスです。引用符の個数が奇数の行や、上に挙げていない言語(Rust など)の複数行文字列では、文字列の中身をコメントとして扱うことがあります。
+- Markdown の字下げだけで示したコードブロックは、コードとして認識しないため、`--fix` で書き換わることがあります。
 - `.docx` `.pdf` `.pptx` などのバイナリ文書には対応していません。テキストに書き出してからご利用ください。
 - `--fix` の前に、必ず `--diff` で内容を確認してください。
 
