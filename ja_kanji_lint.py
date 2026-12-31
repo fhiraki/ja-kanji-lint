@@ -234,6 +234,11 @@ TYPO_WORDS = {
     "後程": "後ほど",   # 「のちほど」の誤変換
 }
 
+# 誤字ではない使い方。「3日後程度」や「その後程なく」の「後」は、前の語の一部
+_TYPO_EXCEPTIONS = {
+    "後程": re.compile(r"後程(?=度)|(?<=[午今以直最])後程|(?<=[そこあ]の)後程"),
+}
+
 # 助詞(かな)の重複。人名・畳語と紛れるため報告のみ。
 # ※ はは(母・笑い)/でで(〜でできる)/とと(とともに・こととし)は誤検出が多いため対象外。
 # ※ 「ものの」を除外するため、直前が「も」ののの は対象外。
@@ -385,6 +390,9 @@ REGEX_LITERAL_EXTS = {".js", ".jsx", ".ts", ".tsx", ".vue"}
 # 行末の「\\」で次の行へ続く文字列のほかに、複数行の文字列を扱わない拡張子
 CONTINUED_STRING_EXTS = {".c", ".h", ".cpp", ".cc", ".hpp", ".m"}
 
+# 引用符のない url(//…) を書ける拡張子
+CSS_URL_EXTS = {".css", ".scss", ".less", ".vue"}
+
 # 複数行の引用符とヒアドキュメントを mask_shell で取り除く拡張子
 SHELL_EXTS = {".sh", ".bash", ".zsh"}
 
@@ -431,9 +439,12 @@ _STRING_CLOSERS = {"[[": "]]", "[=[": "]=]", "[==[": "]==]"}
 #                Ruby の式の埋め込み「#{」)
 #   raw_quotes : 中の「\\」がエスケープにならない引用符
 #   maybe_escaped : raw_quotes の例外として「\\'」を使う方言がある(MySQL など)
+#   apostrophe : 「'」の意味。string=文字列の引用符、char=1文字の文字リテラルのときだけ
+#                引用符(Rust の 'static や Haskell の x' を除く)、none=引用符ではない
 Syntax = namedtuple("Syntax",
-                    ["word_start", "not_before", "raw_quotes", "maybe_escaped"],
-                    defaults=(None, None, "", False))
+                    ["word_start", "not_before", "raw_quotes", "maybe_escaped",
+                     "apostrophe"],
+                    defaults=(None, None, "", False, "string"))
 DEFAULT_SYNTAX = Syntax()
 _SHELL_SYNTAX = Syntax(word_start=";&|()<>`", raw_quotes="'")
 SYNTAX = {
@@ -442,7 +453,10 @@ SYNTAX = {
     ".yaml": Syntax(word_start="", raw_quotes="'"),
     ".toml": Syntax(raw_quotes="'"),
     ".ini": Syntax(word_start=""), ".cfg": Syntax(word_start=""),
-    ".conf": Syntax(word_start=""),
+    ".conf": Syntax(word_start=";{}"),   # nginx は「;」の直後でもよい
+    ".rs": Syntax(apostrophe="char"), ".hs": Syntax(apostrophe="char"),
+    ".el": Syntax(apostrophe="none"), ".clj": Syntax(apostrophe="none"),
+    ".lisp": Syntax(apostrophe="none"), ".scm": Syntax(apostrophe="none"),
     ".php": Syntax(not_before="["),
     ".rb": Syntax(not_before="{"),
     ".sql": Syntax(raw_quotes="'\"", maybe_escaped=True),
@@ -530,23 +544,42 @@ ZH_DIR_RE = re.compile(r"(?:^|[_\-.])zh(?:[-_](?:cn|tw|hk|sg|hans|hant|r[a-z]{2}
 ZH_LOCALE_RE = re.compile(r"zh(?:[-_](?:hans|hant))?(?:[-_](?:cn|tw|hk|sg|mo))?"
                           r"(?:\.lproj)?", re.IGNORECASE)
 
-# 翻訳ファイル自身による、訳文の言語の宣言
+# ファイル自身による、訳文の言語の宣言
 _ZH_TAG = r"zh(?:[-_][A-Za-z0-9_\-]*)?"
-_PO_ZH_RE = re.compile(r'^"Language:\s*%s\s*(?:\\n)?"' % _ZH_TAG, re.M | re.I)
+_ZH_TAG_RE = re.compile(_ZH_TAG, re.I)
+_PO_ZH_RE = re.compile(r'(?:"|\\n)Language:\s*%s\s*(?:\\n|")' % _ZH_TAG, re.I)
+_PO_ENTRY_RE = re.compile(r"^msgid\b", re.M)
 _ARB_ZH_RE = re.compile(r'"@@locale"\s*:\s*"%s"' % _ZH_TAG, re.I)
-_XLIFF_LANG_RE = re.compile(
-    r"<(?:file|xliff)\b[^<>]*?\s(?:target-language|trgLang)\s*=\s*[\"']([^\"'<>]*)[\"']"
-    r"|<file\b", re.I)
 _YAML_ZH_RE = re.compile(r"([\"']?)%s\1\s*:(?=\s|$)" % _ZH_TAG, re.I)
+# タグ1つ。コメントと、中身がタグではない要素は1つとして読む
+_XML_TAG_RE = re.compile(
+    r"<!--.*?(?:-->|\Z)|<(script|style)\b.*?(?:</\1\s*>|\Z)"
+    r"|<(/?)([A-Za-z][\w:.-]*)((?:[^<>\"']++|\"[^\"]*\"|'[^']*')*+)>", re.I | re.DOTALL)
+_LANG_ATTR_RE = re.compile(r"\s(?:xml:)?lang\s*=\s*[\"']?([\w-]+)", re.I)
+_XLIFF_LANG_RE = re.compile(r"\s(?:target-language|trgLang)\s*=\s*[\"']([^\"']*)", re.I)
+_HTML_VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input",
+                   "link", "meta", "source", "track", "wbr"}
+# 終了タグを省ける要素。同じ要素の開始タグで終わる
+_HTML_OPTIONAL_END = {"p", "li", "dt", "dd", "tr", "td", "th", "option"}
+# JSON と YAML のフロー形式の、文字列(と直後の「:」)か記号
+_FLOW_TOKEN_RE = re.compile(
+    r"(\"(?:[^\"\\]|\\.)*(?:\"|\\?\Z)|'[^']*(?:'|\Z)|[^\s\[\]{},:\"'][^\s\[\]{},:]*)(\s*:)?"
+    r"|[\[\]{},]", re.DOTALL)
 
 # --fix で書き換えない領域(検出結果としては報告する)
 # 長い英数字列で計算量が行長の2乗にならないよう、語の先頭でのみ照合を始める
-# 後ろに続く本文を含めないよう、全角の記号・かな・表の区切りで終わる
-_URL = (r"(?<![A-Za-z0-9+.\-])[A-Za-z0-9+.\-]+://"
-        r"[^\s<>\"'`)\]|\u3001-\u3003\u3008-\u3011\u3014-\u301f\u3041-\u30ff"
-        r"\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff9f%s]+")
-_URL_RE = re.compile(_URL % "")
-_CSV_URL_RE = re.compile(_URL % ",")
+_URL_START_RE = re.compile(r"(?<![A-Za-z0-9+.\-])[A-Za-z0-9+.\-]+://")
+# 後ろに続く本文を含めないよう、全角の記号や表の区切りで終わる(かなは _url_spans)
+_URL_REST = (r"[^\s<>\"'`)\]|\u3001-\u3003\u3008-\u3011\u3014-\u301f"
+             r"\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65%s]*")
+_URL_REST_RE = re.compile(_URL_REST % "")
+_CSV_URL_REST_RE = re.compile(_URL_REST % ",")
+_CSV_QUOTED_RE = re.compile(r"\"(?:[^\"]|\"\")*\"")
+_URL_QUOTED_RE = re.compile(r"[^\s<>\"']*")
+_URL_CLOSERS = {'"': '"', "'": "'", "<": ">"}
+_URL_HOST_RE = re.compile(r"[^/?#]*")
+_URL_IDN_RE = re.compile(r".*\.[A-Za-z]+(?::\d+)?")
+_URL_KANA_RE = re.compile(r"[\u3041-\u30ff\uff66-\uff9f]")
 # シェルのヒアドキュメント。終端の語は引用符や「\\」を含んでよい(<<\\EOF など)
 _SHELL_HEREDOC_RE = re.compile(r"<<(-?)[ \t]*((?:'[^']*'|\"[^\"]*\"|\\."
                                r"|[^\s;&|()<>'\"\\`])+)")
@@ -554,6 +587,9 @@ _SHELL_WORD_QUOTES_RE = re.compile(r"'([^']*)'|\"([^\"]*)\"|\\(.)")
 _RUBY_HEREDOC_RE = re.compile(r"(?<![<\w)\]])<<([~-]?)([\"'`]?)([^\W\d]\w*)\2")
 _PHP_HEREDOC_RE = re.compile(r"<<<[ \t]*(['\"]?)([^\W\d]\w*)\1[ \t]*$")
 _LEADING_WORD_RE = re.compile(r"\s*([^\W\d]\w*)")
+_CSS_URL_RE = re.compile(r"\burl\(\s*[^\s()\"']+\s*\)", re.IGNORECASE)
+# PHP のタグがないファイルを HTML(Blade など)と判定する行
+_PHP_TEMPLATE_RE = re.compile(r"^[ \t]*(?:</?[A-Za-z!]|@[A-Za-z]|\{\{|\{!!)", re.M)
 # PHP のコードの開始と、コードの中で「?>」を探すときに読み飛ばすもの
 _PHP_OPEN_RE = re.compile(r"<\?(?!xml\b)(?:php\b|=)?", re.IGNORECASE)
 _PHP_TOKEN_RE = re.compile(
@@ -566,11 +602,16 @@ _MD_FENCE_RE = re.compile(r"((?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))
 _MD_QUOTE_RE = re.compile(r"[ \t]*>")
 # 段落が終わり、新しいブロックが始まる行(引用・リスト・見出し・表)
 _MD_BLOCK_RE = re.compile(r"[ \t]*(?:[>|]|[-*+][ \t]|\d{1,9}[.)][ \t]|#{1,6}(?:[ \t]|$))")
-_MD_HEADING_RE = re.compile(r" {0,3}#{1,6}[ \t]+(.*)")
+_MD_HEADING_RE = re.compile(r"[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*#{1,6}[ \t]+(.*)")
+_MD_QUOTES_RE = re.compile(r"(?:[ \t]*>)*")
+_MD_HEADING_ID_RE = re.compile(r"[ \t]*\{:?[ \t]*#([^\s{}]+)[^{}]*\}[ \t]*$")
+_MD_WIKI_LINK_RE = re.compile(r"\[\[(?!#)([^\[\]|]+)")
 _MD_UNDERLINE_RE = re.compile(r" {0,3}(?:=+|-+)[ \t]*")
 _MD_ANCHOR_RE = re.compile(r"[<\\\"']*#")
 _MD_LINK_TEXT_RE = re.compile(r"\[([^\[\]]*)\]\([^()]*\)")
 _HTML_CODE_RE = re.compile(r"<(script|style)\b[^<>]*>(.*?)(?:</\1|\Z)", re.I | re.DOTALL)
+# Markdown では、行頭で始まり閉じているものだけ(本文で名前に触れただけのものを除く)
+_MD_HTML_CODE_RE = re.compile(r"^ {0,3}<(script|style)\b[^<>]*>", re.I | re.M)
 _MD_BACKTICKS_RE = re.compile(r"`+")
 # リンク先は <…> で囲めば空白を、囲まなければ対になった括弧を含んでよい
 _MD_LINK_RE = re.compile(r"\]\([ \t]*(<[^<>]*>|(?:[^()\s]|\([^()\s]*\)?)+)")
@@ -578,10 +619,36 @@ _MD_LINK_RE = re.compile(r"\]\([ \t]*(<[^<>]*>|(?:[^()\s]|\([^()\s]*\)?)+)")
 _MD_REFDEF_RE = re.compile(r"(?:[ \t]*>)*[ \t]*\[(?!\^)[^\]]+\]:[ \t]*"
                            r"(<[^<>]*>|\S+)(?=[ \t]*$|[ \t]+[\"'(])")
 # リンク先のほか、CSS・スクリプト・ページ内リンクから参照される属性
-_HTML_ATTR_RE = re.compile(
-    r"\b(?:href|src|srcset|poster|action|formaction|cite|id|name|class|for|form"
+_HTML_ATTR_NAMES = (
+    r"href|src|srcset|poster|action|formaction|cite|id|name|class|for|form"
     r"|list|headers|usemap|aria-(?:labelledby|describedby|controls|owns|details"
-    r"|flowto|activedescendant))\s*=\s*(\\?\"[^\"]*\"|\\?'[^']*')", re.IGNORECASE)
+    r"|flowto|activedescendant)")
+_HTML_ATTR_RE = re.compile(
+    r"\b(?:%s)\s*=\s*(\\?\"[^\"]*\"|\\?'[^']*')" % _HTML_ATTR_NAMES, re.IGNORECASE)
+# タグの中に限り、引用符のない値と、スクリプトが比べる value や data-* なども保護する
+_HTML_TAG_RE = re.compile(r"<[A-Za-z](?:[^<>\"']++|\"[^\"]*\"|'[^']*')*+")
+_HTML_TAG_ATTR_RE = re.compile(
+    r"\"[^\"]*\"|'[^']*'|(?<=[\s\"'])(?:%s|value|data-[\w.:-]+|on[a-z]+)\s*=\s*"
+    r"(\\?\"[^\"]*\"|\\?'[^']*'|[^\s\"'=<>`\\]+)" % _HTML_ATTR_NAMES, re.IGNORECASE)
+# reStructuredText・AsciiDoc・TeX の、ファイルや URL を指す部分
+_FILE_REF_RES = {
+    ".rst": re.compile(
+        r"^\s*\.\.\s+(?:\|[^|]*\|\s*)?(?:image|figure|include|literalinclude)::\s*(\S.*)"
+        r"|^\s*\.\.\s+_[^:]+:\s+(\S.*)|^\s*:(?:file|target):\s*(\S.*)"
+        r"|:(?:doc|download):`(?:[^`<]*<)?([^`<>]+)|`[^`<]*<([^`<>]+)>`_"),
+    ".adoc": re.compile(
+        # 空白や括弧で区切った「…[」ごとに1回だけ照合する
+        r"(?<![^\s\[\]])(?=[^\s\[\]]++\[)"
+        r"(?:(?!\b(?:link|image|include|video|audio|xref):)[^\s\[\]])*+"
+        r"(?:xref:([^\s\[\]]*[.#][^\s\[\]]*)|(?!xref)\w+::?([^\s\[\]]+))\["),
+    ".tex": re.compile(
+        r"\\(?:includegraphics|input|include|bibliography|addbibresource|url|href|cite"
+        r"|lstinputlisting|graphicspath)\*?(?:\[[^\[\]]*\])?\{([^{}]*)\}"),
+}
+_RST_TOCTREE_RE = re.compile(r"(\s*)\.\.\s+toctree::")
+# JSON の値のうち、ファイルや要素を指すもの(#/defs/…, ./img/…, 図.png など)
+_JSON_PATH_RE = re.compile(r"(?:#|\.{1,2})?/[^\s、。]*|[a-z0-9_.@~-]+/[^\s、。]*"
+                           r"|[^\s、。]*\.[A-Za-z][A-Za-z0-9]{0,4}")
 # 文字列を1つずつ読み飛ばし、直後に区切りがあればキーとみなす。閉じない文字列は
 # 行末まで1回で読む(エスケープされた引用符から照合をやり直すと2乗時間になる)
 _QUOTED = r"\"(?:[^\"\\]|\\.)*(?:\"|\\?$)"
@@ -604,7 +671,9 @@ _RUBY_LITERAL_BEFORE_RE = re.compile(
     r"|(?<![\w$@:.])(?:if|elsif|unless|while|until|when|case|in|and|or|not|return"
     r"|then|else|do)\s+$"
     r"|(?<![\w$@:])([^\W\d]\w*[?!]?)\s+$")
+_CHAR_LITERAL_RE = re.compile(r"'(?:[^'\\]|\\.[^'\\]{0,10})'")
 _QUOTE_CHAR_RE = re.compile(r"[\"'\\]")
+_RUBY_TERNARY_RE = re.compile(r"[\w)\]}\"'?!]\s+\?$")
 _RUBY_CHAR_BEFORE_RE = re.compile(r"\$$|(?:^|[^\w)\]}])\?$")
 # バックスラッシュで引用符をエスケープする SQL 方言の書き方('it\\'s' など)
 _SQL_ESCAPE_RE = re.compile(r"\\['\"]\w")
@@ -642,13 +711,18 @@ _FTL_KEY_RE = re.compile(r"-?[\w-]+\s*=\s*")
 _FTL_ATTR_RE = re.compile(r"\s*\.[\w-]+\s*=\s*")
 # 素のキーは最初の「:」までを一度に読む(空白の連続で計算量が2乗にならない形)
 # 後ろが空白でない「:」と、前が空白でない「#」はキーの一部
-_YAML_KEY_RE = re.compile(r"\s*(?:-\s+)*(?:(?:\"(?:[^\"\\]|\\.)*\"|'[^']*')\s*"
+_YAML_KEY_RE = re.compile(r"\s*(?:-\s+)*+(?:(?:\"(?:[^\"\\]|\\.)*\"|'[^']*')\s*"
                           r"|(?:[^\s#:'\"]|:(?=[^\s:]))[^:#]*"
                           r"(?:(?::(?=\S)|(?<!\s)#)[^:#]*)*):(?=\s|$)")
-# ブロックスカラーの開始(行末の「|」や「>-」)と、その前にあるリストの記号
-_YAML_BLOCK_END_RE = re.compile(r"(?:^|\s)[|>][-+0-9]{0,2}(?:\s+#.*|\s*)$")
-_YAML_BLOCK_RE = re.compile(r"\s*(?:[&!]\S*\s+)*[|>][-+0-9]{0,2}(?:\s+#.*|\s*)")
-_YAML_DASHES_RE = re.compile(r"\s*(?:-\s+)*")
+# 行頭の「-」「?」「:」「---」と、値の前のタグやアンカー
+_YAML_MARKS_RE = re.compile(r"(?:---\s+)?\s*(?:[-?:]\s+)*")
+_YAML_PROPS_RE = re.compile(r"\s*(?:[&!]\S*\s+)*")
+# ブロックスカラーの開始(「|」や「>2-」)。グループは字下げの指定
+_YAML_BLOCK_RE = re.compile(r"[|>][-+]?([1-9])?[-+]?(?:\s+#.*|\s*)")
+_YAML_DOCUMENT_RE = re.compile(r"(?:---|\.\.\.)(?:\s|$)")
+# 引用符の中身。閉じれば1つ目のグループに引用符が入る
+_YAML_QUOTE_RES = {'"': re.compile(r"(?:[^\"\\]|\\.|\\$)*(\")?"),
+                   "'": re.compile(r"(?:[^']|'')*(?:(')(?!'))?")}
 
 # かな。中国語でも使う「・」を除き、半角カナを含む
 _KANA_RE = re.compile(r"[\u3041-\u309f\u30a1-\u30fa\u30fc-\u30ff\uff66-\uff9d]")
@@ -666,6 +740,13 @@ class BinaryFile(IOError):
     """NUL を含むなど、テキストではないと判定したファイル。"""
 
 
+def _char_literal_end(line, i, syntax):
+    """文字列の引用符ではない「'」(line[i])の、次に読む位置を返す。"""
+    m = (_CHAR_LITERAL_RE.match(line, i) if syntax.apostrophe == "char"
+         else None)
+    return m.end() if m else i + 1
+
+
 def _quotes_unbalanced(line, syntax=DEFAULT_SYNTAX):
     """行頭から引用符の対応をたどると、閉じないまま行末に達するか。
 
@@ -673,16 +754,19 @@ def _quotes_unbalanced(line, syntax=DEFAULT_SYNTAX):
     アポストロフィがあるだけの行を、対応が崩れた行と誤認するため。
     """
     q = None
-    skip = -1
+    skip = 0   # ここより前は読み飛ばす
     for m in _QUOTE_CHAR_RE.finditer(line):
         i, c = m.start(), m.group()
-        if i == skip:
+        if i < skip:
             continue
         if c == "\\":
             if q and q not in syntax.raw_quotes:
-                skip = i + 1
+                skip = i + 2
         elif q is None:
-            q = c
+            if c == "'" and syntax.apostrophe != "string":
+                skip = _char_literal_end(line, i, syntax)
+            else:
+                q = c
         elif c == q:
             q = None
     return q is not None
@@ -722,6 +806,9 @@ def _find_marker_quoted(line, marker, start, limit=None, syntax=DEFAULT_SYNTAX):
             if c == q:
                 q = None
             i += 1
+            continue
+        if c == "'" and syntax.apostrophe != "string":
+            i = _char_literal_end(line, i, syntax)
             continue
         if c in ('"', "'"):
             q = c
@@ -952,8 +1039,13 @@ _Text = namedtuple("_Text", ["kind", "closer", "escape", "nest", "width",
 
 def _is_ruby_char(line, i):
     """line[i] の引用符が、Ruby の特殊変数($' など)か文字リテラル(?" など)か。"""
-    return line[i] in "\"'`" and _RUBY_CHAR_BEFORE_RE.search(
-        line[max(0, i - 2):i]) is not None
+    if (line[i] not in "\"'`"
+            or not _RUBY_CHAR_BEFORE_RE.search(line[max(0, i - 2):i])):
+        return False
+    # 値の後の「x ?'a':'b'」は、文字リテラルではなく三項演算子
+    return not (_RUBY_TERNARY_RE.search(line[max(0, i - 32):i])
+                and re.match(r"[^%s]{0,200}%s\s*:" % (line[i], line[i]),
+                             line[i + 1:i + 220]))
 
 
 def _ruby_literal_at(line, i):
@@ -968,7 +1060,8 @@ def _ruby_literal_at(line, i):
         # 名前の後の「/」は、直後が空白なら除算
         if before.group(1) and line[i + 1:i + 2].isspace():
             return None
-        return _Text("f", "/", "\\", masked=True)
+        # 「total /size」は除算のこともあるため、同じ行で閉じるときに限る
+        return _Text("f", "/", "\\", multiline=not before.group(1), masked=True)
     kind, opener = m.groups()
     pair = "([{<".find(opener)
     return _Text("s" if kind and kind in "qwis" else "f",
@@ -1105,6 +1198,15 @@ def _blank(chars, start, end, comments, row):
         chars[s:s + len(text)] = text
 
 
+def _line_block_end(bodies, row, blocks):
+    """row 行が行頭のブロックコメントの開始なら、終了の次の行を返す。"""
+    for b in blocks:
+        if b.line_start and _matches_line_start(bodies[row], b.open):
+            return next((k + 1 for k in range(row, len(bodies))
+                         if _matches_line_start(bodies[k], b.close)), len(bodies))
+    return None
+
+
 def _continued_end(bodies, row, quote):
     """行末の「\\」で row 行から続く文字列の終わりを (行, 桁) で返す。なければ None。"""
     for k in range(row + 1, len(bodies)):
@@ -1133,6 +1235,7 @@ def mask_multiline_strings(bodies, lang, delims, syntax=DEFAULT_SYNTAX,
     """
     line_markers, block = lang[0], lang[1]
     blocks = [b for b in _block_comments(block) if not b.line_start]
+    line_blocks = [b for b in _block_comments(block) if b.line_start]
     out = []
     ignored = {}      # 閉じないと分かった区切り → それ以降を無視する位置
     in_str = None     # 文字列の中なら、その開始の区切り
@@ -1147,6 +1250,11 @@ def mask_multiline_strings(bodies, lang, delims, syntax=DEFAULT_SYNTAX,
     bodies = list(bodies)
     while row < len(bodies):
         line = bodies[row]
+        end = None if in_str or active else _line_block_end(bodies, row, line_blocks)
+        if end is not None:   # =begin の中の引用符は、文字列の開始ではない
+            out += bodies[row:end]
+            row = end
+            continue
         row_state = (in_str, opened_at, active, depth)
         chars = list(line)
         n = len(line)
@@ -1419,6 +1527,10 @@ def mask_heredocs(bodies, lang, ext):
     i = 0
     while i < len(bodies):
         line = bodies[i]
+        end = _line_block_end(bodies, i, _block_comments(lang[1]))
+        if end is not None:
+            i = end
+            continue
         i += 1
         if "<<" not in line:
             continue
@@ -1442,13 +1554,14 @@ def mask_heredocs(bodies, lang, ext):
 def mask_php_html(bodies):
     """PHP のタグの外にある HTML を空白に置き換えた行を返す。
 
-    タグが1つもないファイルは、全体を PHP のコードとみなす。文字列やブロック
+    タグが1つもないファイルは、Blade などの HTML と分かれば全体を対象外にし、
+    そうでなければ全体を PHP のコード(の断片)とみなす。文字列やブロック
     コメントの中の「?>」では、コードは終わらない。
     """
     text = "\n".join(bodies)
     m = _PHP_OPEN_RE.search(text)
     if not m:
-        return bodies
+        return [""] * len(bodies) if _PHP_TEMPLATE_RE.search(text) else bodies
     parts = []
     pos = 0
     while m:
@@ -1468,35 +1581,66 @@ def mask_php_html(bodies):
             for line, body in zip("".join(parts).split("\n"), bodies)]
 
 
-def yaml_block_rows(bodies):
-    """YAML のブロックスカラー(「|」や「>」に続く文章)の行番号の集合を返す。"""
-    rows = set()
+def _yaml_quote_end(bodies, row, col):
+    """bodies[row][col] の引用符が閉じる位置を (行, 直後の桁) で返す。なければ None。"""
+    token = _YAML_QUOTE_RES[bodies[row][col]]
+    col += 1
+    while row < len(bodies):
+        m = token.match(bodies[row], col)
+        if m.group(1):
+            return row, m.end()
+        row += 1
+        col = 0
+    return None
+
+
+def yaml_scalar_rows(bodies):
+    """YAML の、行をまたぐ文字列の範囲を返す。
+
+    戻り値は (ブロックスカラーの行番号の集合, {行: (開始, 終了)})。後者は行を
+    またぐ引用符の中の範囲で、開始の行も含む。
+    """
+    blocks, quoted = set(), {}
     i = 0
     while i < len(bodies):
         b = bodies[i]
         i += 1
-        if b.lstrip().startswith("#") or not _YAML_BLOCK_END_RE.search(b):
+        if b.lstrip().startswith("#"):
             continue
-        dashes = _YAML_DASHES_RE.match(b)
+        marks = _YAML_MARKS_RE.match(b)
         m = _YAML_KEY_RE.match(b)
-        if not _YAML_BLOCK_RE.fullmatch(b, m.end() if m else dashes.end()):
+        start = _YAML_PROPS_RE.match(b, max(m.end() if m else 0, marks.end())).end()
+        if b[start:start + 1] in ("'", '"'):
+            end = _yaml_quote_end(bodies, i - 1, start)
+            if end and end[0] >= i:
+                quoted[i - 1] = (start, len(b))
+                for k in range(i, end[0]):
+                    quoted[k] = (0, len(bodies[k]))
+                quoted[end[0]] = (0, end[1])
+                i = end[0] + 1
+            continue
+        block = _YAML_BLOCK_RE.fullmatch(b, start)
+        if not block:
             continue
         if m:
-            parent = dashes.end()
-        elif "-" in dashes.group():
-            parent = dashes.group().rindex("-")
+            parent = marks.end()
+        elif marks.group().strip():
+            parent = (-1 if marks.group().startswith("---")
+                      else len(marks.group().rstrip()) - 1)
         else:
             continue
-        indent = None   # 本文の字下げ。最初の空でない行で決まる
+        # 本文の字下げ。数字の指定がなければ、最初の空でない行で決まる
+        indent = max(parent, 0) + int(block.group(1)) if block.group(1) else None
         while i < len(bodies):
             width = len(bodies[i]) - len(bodies[i].lstrip())
             if bodies[i].strip():
-                if width <= parent or (indent is not None and width < indent):
+                if (width <= parent or (indent is not None and width < indent)
+                        or _YAML_DOCUMENT_RE.match(bodies[i])):
                     break
                 indent = width if indent is None else indent
-                rows.add(i)
+                blocks.add(i)
             i += 1
-    return rows
+    return blocks, quoted
 
 
 def mask_strings(bodies, lang, ext):
@@ -1505,8 +1649,15 @@ def mask_strings(bodies, lang, ext):
     if ext in SHELL_EXTS:
         return mask_shell(bodies)
     if ext in (".yml", ".yaml"):
-        rows = yaml_block_rows(bodies)
-        return ["" if i in rows else b for i, b in enumerate(bodies)]
+        blocks, quoted = yaml_scalar_rows(bodies)
+        bodies = ["" if i in blocks else b for i, b in enumerate(bodies)]
+        for i, (start, end) in quoted.items():
+            bodies[i] = (bodies[i][:start] + _FILL * (end - start)
+                         + bodies[i][end:])
+        return bodies
+    if ext in CSS_URL_EXTS:
+        bodies = [_CSS_URL_RE.sub(lambda m: " " * len(m.group()), b)
+                  for b in bodies]
     if ext in (".rb", ".php"):
         bodies = mask_heredocs(bodies, lang, ext)
     if ext == ".php":
@@ -1590,50 +1741,196 @@ def _md_slug(text):
     return re.sub(r"[^\w\- ]", "", text).replace(" ", "-")
 
 
+def _md_heading_names(lines):
+    """見出しに付くアンカー名の候補を返す。先頭が、重複時に番号の付く名前。"""
+    text = " ".join(lines)
+    m = _MD_HEADING_ID_RE.search(text)
+    if m:   # {#名前} の指定
+        text = text[:m.start()]
+    names = [_md_slug(text), _md_slug("".join(lines)),
+             _md_slug(re.sub(r"(?<!\w)_+|_+(?!\w)", "", text))]
+    return names + [m.group(1).lower()] if m else names
+
+
+def _md_loose_name(name):
+    return re.sub(r"[\W_]", "", name)
+
+
 def _md_anchor_spans(bodies, headings, anchors, out):
     """ページ内リンクと見出しが、--fix の後も一致するよう保護範囲を調整する。
 
-    headings は [(行index, 見出し)]、anchors は [(行index, (start, end), 直せるか)]。
-    リンク先は見出しと一緒に直す。片方しか直せないときは、どちらも直さない。
+    headings は [(行indexの一覧, 見出しの各行)]、anchors は
+    [(行index, (start, end), 直せるか)]。リンク先は見出しと一緒に直す。片方しか
+    直せないときは、どちらも直さない。対応する見出しが分からないリンクがあれば、
+    文字が同じ見出しも直さない。
     """
-    rows = {}
+    rows = {}    # アンカー名 → 見出しの番号
+    loose = {}   # 記号を除いた名前 → 見出しの番号の一覧
     counts = {}
-    for i, text in headings:
-        slug = _md_slug(text)
-        n = counts.get(slug, 0)
-        counts[slug] = n + 1
-        rows.setdefault("%s-%d" % (slug, n) if n else slug, i)
+    for k, (_rows, lines) in enumerate(headings):
+        names = _md_heading_names(lines)
+        n = counts.get(names[0], 0)
+        counts[names[0]] = n + 1
+        rows.setdefault("%s-%d" % (names[0], n) if n else names[0], k)
+        for name in names[1:]:
+            rows.setdefault(name, k)
+        for name in {_md_loose_name(x) for x in names}:
+            loose.setdefault(name, []).append(k)
     links = {}
     for i, (s, e), fixable in anchors:
         target = bodies[i][s:e].strip("<>\\\"'")[1:]
         name = urllib.parse.unquote(target).lower()
         links.setdefault(name, []).append((i, s, e, fixable and name == target.lower()))
+    fixed = {k for k, (used, _lines) in enumerate(headings)
+             if not any(i in out for i in used)}
+    waiting = {}   # 見出しと一緒に直すリンク
     for name, found in links.items():
-        row = rows.get(name)
-        if row is not None and row not in out and all(x[3] for x in found):
+        k = rows.get(name)
+        if k is not None and all(x[3] for x in found):
+            waiting[name] = k
             continue
         for i, s, e, _fixable in found:
             out.setdefault(i, []).append((s, e))
-        if row is not None:
-            out.setdefault(row, []).append((0, len(bodies[row])))
+        # 対応が分からないのは、対象外の書き方の見出しか、別の場所の id
+        fixed.difference_update([k] if k is not None
+                                else loose.get(_md_loose_name(name), ()))
+    for name, k in waiting.items():
+        if k not in fixed:
+            for i, s, e, _fixable in links[name]:
+                out.setdefault(i, []).append((s, e))
+    for k, (used, _lines) in enumerate(headings):
+        if k not in fixed:
+            for i in used:
+                out.setdefault(i, []).append((0, len(bodies[i])))
 
 
-def protected_spans(bodies, ext):
+def _url_spans(line, is_csv):
+    """行内の URL の範囲を返す。
+
+    「https://a.jpを参照」のように本文が続くことがあるため、かなの手前で終える。
+    ただし、かなの後にもパスの区切りがあれば URL の途中とみなす。引用符や <…> で
+    囲んだ URL は、閉じる記号までを範囲とする。
+    """
+    out = []
+    fields = None
+    runs = {}        # 規則 → (URL に使える字が続く終わり, 最後の区切り)
+    tail = (-1, -1, None)   # 同じ範囲のかなを探し直さないための記録
+    m = _URL_START_RE.search(line)
+    while m:
+        s, e = m.span()
+        end = e
+        closer = _URL_CLOSERS.get(line[s - 1:s])
+        if closer:
+            end = _URL_QUOTED_RE.match(line, e).end()
+            if line[end:end + 1] != closer:
+                closer = None
+        if not closer:
+            rest_re = _URL_REST_RE
+            if is_csv:   # 「,」は、引用符で囲んだ欄の中なら URL の一部
+                if fields is None:
+                    fields = [x.span() for x in _CSV_QUOTED_RE.finditer(line)]
+                k = bisect.bisect_right(fields, (s, len(line))) - 1
+                if k < 0 or s >= fields[k][1]:
+                    rest_re = _CSV_URL_REST_RE
+            if runs.get(rest_re, (0, 0))[0] <= e:
+                end = rest_re.match(line, e).end()
+                runs[rest_re] = (end, max(line.rfind(c, e, end) for c in "/?#&="))
+            end, last_mark = runs[rest_re]
+            host = _URL_HOST_RE.match(line, e, end)
+            last = e
+            if not _URL_KANA_RE.search(host.group()) or _URL_IDN_RE.fullmatch(host.group()):
+                last = max(host.end(), last_mark)
+            if tail[:2] != (last, end):
+                tail = (last, end, _URL_KANA_RE.search(line, last, end))
+            kana = tail[2]
+            if kana:
+                end = kana.start()
+        if end > e:
+            out.append((s, end))
+        m = _URL_START_RE.search(line, max(end, e))
+    return out
+
+
+def _html_attr_spans(text):
+    """タグの中の、リンクや名前を持つ属性の値の範囲を返す。"""
+    return [m.span(1) for tag in _HTML_TAG_RE.finditer(text)
+            for m in _HTML_TAG_ATTR_RE.finditer(text, *tag.span()) if m.group(1)]
+
+
+def _md_html_code_ranges(text):
+    """Markdown に直接書いた <style> と <script> の中の範囲を返す。"""
+    out = []
+    pos = 0
+    unclosed = set()
+    for m in _MD_HTML_CODE_RE.finditer(text):
+        name = m.group(1).lower()
+        if m.start() < pos or name in unclosed:
+            continue
+        end = re.compile("</" + name, re.I).search(text, m.end())
+        if end:
+            out.append((m.end(), end.start()))
+            pos = end.end()
+        else:
+            unclosed.add(name)
+    return out
+
+
+def _rst_toctree_rows(bodies):
+    """reStructuredText の toctree に並ぶファイル名の行番号を返す。"""
+    rows = set()
+    indent = None
+    for i, b in enumerate(bodies):
+        m = _RST_TOCTREE_RE.match(b)
+        if m:
+            indent = len(m.group(1))
+        elif indent is not None and b.strip():
+            if len(b) - len(b.lstrip()) <= indent:
+                indent = None
+            else:
+                rows.add(i)
+    return rows
+
+
+def _json_reference_spans(bodies):
+    """JSON の値のうち、キーやファイルを指すものを (行index, start, end) で返す。
+
+    "required": ["名前"] や "$ref" は、保護しているキーと一致する必要がある。自分の
+    キーと同じ値は、未翻訳の訳文などなので含めない。
+    """
+    strings = [(i, m) for i, b in enumerate(bodies) if not b.isascii()
+               for m in _JSON_STRING_RE.finditer(b)]
+    keys = {m.group(1) for _i, m in strings if m.group(2)}
+    own = None
+    for i, m in strings:
+        text = m.group(1)
+        if m.group(2):
+            own = text
+            continue
+        if not text.isascii() and ((text in keys and text != own)
+                                   or _JSON_PATH_RE.fullmatch(text[1:-1])):
+            yield i, m.start(1), m.end(1)
+        own = None
+
+
+def protected_spans(bodies, ext, name=""):
     """--fix で書き換えない領域を {行index: [(start, end)]} で返す。
 
     URL・リンク先・Markdown のコード・HTML の id や class・CSS・スクリプト・JSON の
     キーは、書き換えるとリンクやプログラムの動作を壊すため、検出のみ行い修正しない。
-    見出しへのページ内リンクだけは、見出しと一緒に直す。
+    見出しへのページ内リンクだけは、見出しと一緒に直す。name はファイル名で、
+    「./a.md#見出し」のような自分自身へのリンクの判定に使う。
     """
     is_md = ext in (".md", ".markdown")
-    has_html = is_md or ext in (".html", ".htm")
-    is_json = ext in (".json", ".arb")
-    url_re = _CSV_URL_RE if ext == ".csv" else _URL_RE
+    is_html = ext in (".html", ".htm")
+    file_ref_re = _FILE_REF_RES.get(ext)
+    toctree = _rst_toctree_rows(bodies) if ext == ".rst" else ()
     out = {}
     fence = None
     paragraph = []   # インラインコードは段落の中で行をまたげる
+    para_depth = 0   # 段落の引用「>」の深さ
     headings = []
     anchors = []
+    md_rows = []     # フェンスの外の行
 
     def end_paragraph():
         text, heads = _join_unit(bodies, paragraph)
@@ -1642,16 +1939,22 @@ def protected_spans(bodies, ext):
                 out.setdefault(i, []).append((s, e))
         paragraph.clear()
 
-    def add_links(i, matches, ranges, fixable):
-        for m in matches:
-            s, e = m.span(1)
-            if is_md and _MD_ANCHOR_RE.match(m.group(1)):
+    def add_links(i, spans, ranges, fixable):
+        for s, e in spans:
+            target = bodies[i][s:e]
+            if _MD_ANCHOR_RE.match(target):
                 anchors.append((i, (s, e), fixable))
-            else:
-                ranges.append((s, e))
+                continue
+            path, mark, _anchor = target.partition("#")
+            path = urllib.parse.unquote(path.strip("<\\\"'"))
+            if mark and name and path in (name, "./" + name):
+                at = s + target.index("#")
+                anchors.append((i, (at, e), fixable))
+                e = at
+            ranges.append((s, e))
 
     for i, b in enumerate(bodies):
-        ranges = [m.span() for m in url_re.finditer(b)]
+        ranges = _url_spans(b, ext == ".csv")
         if is_md:
             state = _md_fence_state(b, fence) if fence else "outside"
             if state == "outside":
@@ -1662,35 +1965,62 @@ def protected_spans(bodies, ext):
                 end_paragraph()
                 out[i] = ranges + [(0, len(b))]
                 continue
-            heading = _MD_HEADING_RE.match(b)
-            if paragraph and _MD_UNDERLINE_RE.fullmatch(b):
-                headings.append((i - 1, bodies[i - 1]))
+            md_rows.append((i, 0, len(b)))
+            start = _MD_QUOTES_RE.match(b).end()
+            depth = b.count(">", 0, start)
+            rest = b[start:]
+            heading = _MD_HEADING_RE.match(rest)
+            if (paragraph and depth == para_depth
+                    and _MD_UNDERLINE_RE.fullmatch(rest)):
+                headings.append(([k for k, _s, _e in paragraph],
+                                 [bodies[k][s:e].strip() for k, s, e in paragraph]))
                 end_paragraph()
-            elif not b.strip() or _MD_BLOCK_RE.match(b):
-                end_paragraph()
-            if b.strip():
-                paragraph.append((i, 0, len(b)))
+            else:
+                if (not rest.strip() or _MD_BLOCK_RE.match(rest)
+                        or depth > para_depth):
+                    end_paragraph()
+                if rest.strip():
+                    if not paragraph:
+                        para_depth = depth
+                    paragraph.append((i, start, len(b)))
             if heading:
-                headings.append((i, re.sub(r"[ \t]+#+[ \t]*$", "", heading.group(1))))
+                headings.append(([i], [re.sub(r"[ \t]+#+[ \t]*$", "",
+                                              heading.group(1))]))
                 end_paragraph()
-            add_links(i, _MD_LINK_RE.finditer(b), ranges, True)
+            links = [m.span(1) for m in _MD_LINK_RE.finditer(b)]
             m = _MD_REFDEF_RE.match(b)
-            add_links(i, [m] if m else [], ranges, True)
-        if has_html:
-            add_links(i, _HTML_ATTR_RE.finditer(b), ranges, False)
-        if is_json:
+            add_links(i, links + ([m.span(1)] if m else []), ranges, True)
+            add_links(i, [m.span(1) for m in _HTML_ATTR_RE.finditer(b)]
+                      + _html_attr_spans(b), ranges, False)
+            ranges += [m.span(1) for m in _MD_WIKI_LINK_RE.finditer(b)]
+        elif is_html:
+            ranges += [m.span(1) for m in _HTML_ATTR_RE.finditer(b)]
+        elif ext in (".json", ".arb"):
             ranges += _json_key_spans(b)
+        elif file_ref_re:
+            ranges += [m.span(m.lastindex) for m in file_ref_re.finditer(b)]
+            if i in toctree:
+                ranges.append((0, len(b)))
         if ranges:
             out.setdefault(i, []).extend(ranges)
     end_paragraph()
     if anchors:
         _md_anchor_spans(bodies, headings, anchors, out)
-    if has_html and not is_md:
-        # CSS と JavaScript は、保護している id や class を参照する
-        unit = [(i, 0, len(b)) for i, b in enumerate(bodies)]
+    if ext == ".json":
+        for i, s, e in _json_reference_spans(bodies):
+            out.setdefault(i, []).append((s, e))
+    if is_md or is_html:
+        # CSS と JavaScript は、保護している id や class を参照する。HTML では、
+        # タグが行をまたぐことがある
+        unit = md_rows if is_md else [(i, 0, len(b)) for i, b in enumerate(bodies)]
         text, heads = _join_unit(bodies, unit)
-        for m in _HTML_CODE_RE.finditer(text):
-            for i, s, e in _locate(unit, heads, *m.span(2)):
+        if is_md:
+            found = _md_html_code_ranges(text)
+        else:
+            found = [m.span(2) for m in _HTML_CODE_RE.finditer(text)]
+            found += _html_attr_spans(text)
+        for a, z in found:
+            for i, s, e in _locate(unit, heads, a, z):
                 out.setdefault(i, []).append((s, e))
     return out
 
@@ -1836,7 +2166,8 @@ def placeholder_spans(bodies, spans_by_line, ext, flow_rows=()):
     out = {}
     for unit in _translation_units(bodies, spans_by_line, ext, flow_rows):
         text, heads = _join_unit(bodies, unit)
-        ranges = [m.span(1) for m in _HTML_ATTR_RE.finditer(text)]
+        ranges = ([m.span(1) for m in _HTML_ATTR_RE.finditer(text)]
+                  + _html_attr_spans(text))
         if ext == ".ftl":
             ranges += [m.span() for m in _FTL_PLACEHOLDER_RE.finditer(text)]
         else:
@@ -1889,39 +2220,149 @@ def _xml_value_spans(bodies, tag):
     return spans
 
 
-def declared_chinese_rows(bodies, ext):
-    """ファイル自身が中国語と宣言している部分の行番号の集合を返す。
+def _zh_flow_ranges(text):
+    """JSON や YAML のフロー形式で、「zh」などのキーに対応する値の範囲を返す。"""
+    out = []
+    depth = 0
+    start = None   # 値の開始位置と、そのときの括弧の深さ
+    for m in _FLOW_TOKEN_RE.finditer(text):
+        c = text[m.start()]
+        if m.group(1):
+            if (start is None and m.group(2)
+                    and _ZH_TAG_RE.fullmatch(m.group(1).strip("\"'"))):
+                start = (m.end(), depth)
+        elif c in "[{":
+            depth += 1
+        else:
+            if start and depth == start[1]:
+                out.append((start[0], m.start()))
+                start = None
+            if c in "]}":
+                depth -= 1
+    if start:
+        out.append((start[0], len(text)))
+    return out
 
-    YAML の「zh-CN:」の下と、XLIFF の target-language が zh の <file> は、同じ
-    ファイルに日本語の部分があっても、その範囲だけを対象外にする。
+
+def _zh_html_ranges(text, need_close):
+    """lang="zh" などの要素の中の範囲を返す。中の lang="ja" の要素は含めない。
+
+    need_close なら、閉じていない要素は対象にしない(Markdown の本文でタグに
+    触れただけのものを除く)。
     """
-    text = "\n".join(bodies)
-    if ext in (".po", ".pot", ".arb"):
-        found = (_ARB_ZH_RE if ext == ".arb" else _PO_ZH_RE).search(text)
-        return set(range(len(bodies))) if found else set()
-    rows = set()
-    if ext in (".yml", ".yaml"):
-        inside = False
-        for i, b in enumerate(bodies):
-            if b.strip() and not b[0].isspace() and not b.startswith(("#", "- ")):
-                inside = _YAML_ZH_RE.match(b) is not None
-            if inside:
-                rows.add(i)
+    out = []
+    stack = []     # [要素名, 中国語か]
+    counts = {}    # 要素名 → stack にある数
+    start = None
+
+    def pop(name, at):
+        nonlocal start
+        while counts.get(name):
+            top, zh = stack.pop()
+            counts[top] -= 1
+            if zh != (stack[-1][1] if stack else False):
+                if zh:
+                    out.append((start, at))
+                else:
+                    start = at
+            if top == name:
+                break
+
+    for m in _XML_TAG_RE.finditer(text):
+        if not m.group(3):
+            continue
+        name = m.group(3).lower()
+        if m.group(2):
+            pop(name, m.start())
+            continue
+        if name in _HTML_VOID_TAGS:
+            continue
+        if name in _HTML_OPTIONAL_END and stack and stack[-1][0] == name:
+            pop(name, m.start())
+        outer = stack[-1][1] if stack else False
+        lang = _LANG_ATTR_RE.search(m.group(4))
+        zh = bool(_ZH_TAG_RE.fullmatch(lang.group(1))) if lang else outer
+        stack.append((name, zh))
+        counts[name] = counts.get(name, 0) + 1
+        if zh and not outer:
+            start = m.end()
+        elif outer and not zh:
+            out.append((start, m.start()))
+    if stack and stack[-1][1] and not need_close:
+        out.append((start, len(text)))
+    return out
+
+
+def _zh_xliff_ranges(text):
+    """XLIFF で、中国語と宣言された <target> の中の範囲を返す。"""
+    out = []
+    covered = 0
+    default = current = False
+    for m in _XML_TAG_RE.finditer(text):
+        name = (m.group(3) or "").lower()
+        if m.group(2) or name not in ("xliff", "file", "target"):
+            continue
+        lang = (_LANG_ATTR_RE if name == "target" else _XLIFF_LANG_RE).search(m.group(4))
+        zh = bool(_ZH_TAG_RE.fullmatch(lang.group(1))) if lang else None
+        if name == "xliff":
+            default = current = bool(zh)
+        elif name == "file":
+            current = default if zh is None else zh
+        elif ((current if zh is None else zh) and m.start() >= covered
+              and not m.group(4).endswith("/")):
+            end = text.find("</target", m.end())
+            covered = end if end != -1 else len(text)
+            out.append((m.end(), covered))
+    return out
+
+
+def declared_chinese_spans(bodies, ext):
+    """ファイル自身が中国語と宣言している部分を {行index: [(start, end)]} で返す。
+
+    1つのファイルに日本語と中国語が並んでいても、中国語の部分だけを対象外にする。
+    """
+    unit = [(i, 0, len(b)) for i, b in enumerate(bodies)]
+    text, heads = _join_unit(bodies, unit)
+    out = {}
+    ranges = []
+    if ext in (".po", ".pot"):
+        entries = [m.start() for m in _PO_ENTRY_RE.finditer(text)]
+        header = text[:entries[1] if len(entries) > 1 else len(text)]
+        if _PO_ZH_RE.search(header):
+            ranges = [(0, len(text))]
+    elif ext == ".arb":
+        if _ARB_ZH_RE.search(text):
+            ranges = [(0, len(text))]
+    elif ext == ".json":
+        ranges = _zh_flow_ranges(text)
     elif ext in (".xliff", ".xlf"):
-        row = pos = 0
-        inherited = inside = False
-        for m in _XLIFF_LANG_RE.finditer(text):
-            here = row + text.count("\n", pos, m.start())
-            if inside:
-                rows.update(range(row, here))
-            row, pos = here, m.start()
-            zh = m.group(1) and re.match(_ZH_TAG + "$", m.group(1), re.I)
-            if m.group().lower().startswith("<xliff"):
-                inherited = bool(zh)
-            inside = bool(zh) if m.group(1) else inherited
-        if inside:
-            rows.update(range(row, len(bodies)))
-    return rows
+        ranges = _zh_xliff_ranges(text)
+    elif ext in (".html", ".htm"):
+        ranges = _zh_html_ranges(text, False)
+    elif ext in (".md", ".markdown"):
+        ranges = _zh_html_ranges(text, True)
+    elif ext in (".yml", ".yaml"):
+        column = None   # 中国語のキーの桁
+        for i, b in enumerate(bodies):
+            st = b.lstrip()
+            width = len(b) - len(st)
+            if column is not None and st and not st.startswith("#") and not (
+                    width > column or (width == column and st.startswith("- "))
+                    or (width == column and st == "-")):
+                column = None
+            if column is None and st:
+                start = _YAML_MARKS_RE.match(b).end()
+                if _YAML_ZH_RE.match(b, start):
+                    column = start
+                elif "{" in b:
+                    at = b.index("{")
+                    out[i] = [(at + s, at + e) for s, e in _zh_flow_ranges(b[at:])]
+            if column is not None:
+                out[i] = [(0, len(b))]
+    for a, z in ranges:
+        for i, s, e in _locate(unit, heads, a, z):
+            out.setdefault(i, []).append((s, e))
+    return out
 
 
 def _strings_continued(bodies):
@@ -1989,7 +2430,8 @@ def locale_value_spans(bodies, ext, flow_rows=None):
     active = False   # .po の msgstr 継続行 / .properties の継続行
     in_key = False   # .properties のキーの途中で行が続いている
     depth = 0        # YAML のフロー形式の括弧の深さ
-    blocks = yaml_block_rows(bodies) if ext in (".yml", ".yaml") else ()
+    blocks, quoted = (yaml_scalar_rows(bodies) if ext in (".yml", ".yaml")
+                      else ((), {}))
     continued = _strings_continued(bodies) if ext == ".strings" else {}
     for i, b in enumerate(bodies):
         st = b.lstrip()
@@ -2021,8 +2463,9 @@ def locale_value_spans(bodies, ext, flow_rows=None):
             keys = [x.span() for x in _STRINGS_TOKEN_RE.finditer(b, continued[i])
                     if x.group(1)]
             spans[i] = subtract_ranges([(0, len(b))], keys)
-        elif i in blocks:
-            add(i, indent)
+        elif i in blocks or (i in quoted and i - 1 in quoted
+                             and quoted[i][0] == 0):
+            add(i, indent)   # 前の行から続く文字列
         elif ext in (".strings", ".arb"):
             values = (_strings_value_spans(b) if ext == ".strings" else
                       subtract_ranges([(0, len(b))], _json_key_spans(b)))
@@ -2147,14 +2590,17 @@ def _has_ignored(src, ignore):
 
 
 def _word_positions(text, word, right):
-    """誤字 word の位置を列挙する。すでに正字 right の一部である箇所は除く。
+    """誤字 word の位置を列挙する。すでに正字 right の一部である箇所と、
+    _TYPO_EXCEPTIONS に当たる箇所は除く。
 
     「ユーザ→ユーザー」の辞書で、正しい「ユーザー」を「ユーザーー」にしないため。
     """
     offsets = [k for k in range(len(right)) if right.startswith(word, k)]
+    valid = _TYPO_EXCEPTIONS.get(word)
     i = text.find(word)
     while i != -1:
-        if any(i >= k and text.startswith(right, i - k) for k in offsets):
+        if (any(i >= k and text.startswith(right, i - k) for k in offsets)
+                or (valid and valid.match(text, i))):
             i = text.find(word, i + 1)
         else:
             yield i
@@ -2283,6 +2729,11 @@ def scan_width(text):
             out.append((i, "width", ch, _HWKANA[ch]))
         i += 1
     return out
+
+
+def _printable(text):
+    """端末の表示を操作されないよう、制御文字を \\x1b のような表記にする。"""
+    return _CONTROL_RE.sub(lambda m: "\\x%02x" % ord(m.group()), str(text))
 
 
 def context_of(line, col0, width=26):
@@ -2500,7 +2951,7 @@ class FileScanner(object):
         lines = _LINE_RE.findall(text)
         bodies = [ln.rstrip("\r\n") for ln in lines]
         ext = os.path.splitext(path)[1].lower()
-        protected = protected_spans(bodies, ext)
+        protected = protected_spans(bodies, ext, os.path.basename(path))
         self._check_chinese_text(text, kind)
         ignore = self.args.ignore_chars
         # コメント領域はファイル全体を通じて一度に計算(ブロック継続のため)
@@ -2508,12 +2959,6 @@ class FileScanner(object):
         flow_rows = set()
         if kind == "locale":
             spans_by_line = locale_value_spans(bodies, ext, flow_rows)
-            zh_rows = (set() if self.args.no_skip_zh
-                       else declared_chinese_rows(bodies, ext))
-            if zh_rows and spans_by_line and zh_rows.issuperset(spans_by_line):
-                raise SkipFile("ファイルが中国語(zh)と宣言しているため除外")
-            spans_by_line = {i: v for i, v in spans_by_line.items()
-                             if i not in zh_rows}
         elif kind == "doc":
             for i, b in enumerate(bodies):
                 spans_by_line[i] = [(0, len(b))] if b else []
@@ -2526,6 +2971,15 @@ class FileScanner(object):
         else:
             for i, b in enumerate(bodies):
                 spans_by_line[i] = [(0, len(b))] if b else []
+
+        if kind in ("locale", "doc") and not self.args.no_skip_zh:
+            declared = declared_chinese_spans(bodies, ext)
+            before = any(spans_by_line.values())
+            for i, ranges in declared.items():
+                if i in spans_by_line:
+                    spans_by_line[i] = subtract_ranges(spans_by_line[i], ranges)
+            if before and not any(spans_by_line.values()):
+                raise SkipFile("ファイルが中国語(zh)と宣言しているため除外")
 
         if kind == "locale" or ext in (".json", ".arb"):
             for i, ranges in placeholder_spans(bodies, spans_by_line, ext,
@@ -2599,11 +3053,6 @@ KIND_LABEL = {
 }
 
 
-def _printable(text):
-    """端末の表示を操作されないよう、制御文字を \\x1b のような表記にする。"""
-    return _CONTROL_RE.sub(lambda m: "\\x%02x" % ord(m.group()), text)
-
-
 def print_report(results):
     total = sum(len(r.findings) for r in results)
     shown = 0
@@ -2652,7 +3101,8 @@ def _dump_json(data, stream):
 def print_diff(path, old_lines, new_lines, stream=None):
     stream = stream or sys.stdout
     diff = difflib.unified_diff(old_lines, new_lines,
-                                fromfile="a/" + path, tofile="b/" + path)
+                                fromfile="a/" + _printable(path),
+                                tofile="b/" + _printable(path))
     for line in diff:
         stream.write(line)
         if not line.endswith("\n"):
@@ -2732,7 +3182,7 @@ def apply_fix(path, old_lines, fixed_lines, do_backup, encoding, stream=None):
                 _unlink_quietly(leftover)
         raise
     if bak:
-        print("backup: %s -> %s" % (path, bak), file=stream)
+        print("backup: %s -> %s" % (_printable(path), _printable(bak)), file=stream)
 
 
 def _git_env():
@@ -2815,7 +3265,7 @@ def git_ignored_paths(directory):
     if out is None:
         if _inside_git_repo(directory):
             print("警告: Git を実行できないため .gitignore を適用できません: %s"
-                  % directory, file=sys.stderr)
+                  % _printable(directory), file=sys.stderr)
         return set()
     return {_path_key(os.path.join(directory, os.fsdecode(p)))
             for p in out.split(b"\0") if p}
@@ -2834,18 +3284,34 @@ def _is_walkable_file(path):
         return True   # 読み取り時にエラーとして報告する
 
 
-def _split_excludes(values):
-    """--exclude の値を (ディレクトリ名の集合, パスの一覧) に分ける。"""
-    names, rel_paths = set(), []
-    for value in values or ():
-        if os.altsep:
-            value = value.replace(os.altsep, os.sep)
-        value = value.rstrip(os.sep)
-        if os.sep in value:
-            rel_paths.append(value)
-        elif value:
-            names.add(value)
-    return names, rel_paths
+class _Excludes(object):
+    """--exclude の値との照合。名前だけの値と、区切りを含むパスを受け付ける。"""
+
+    def __init__(self, values):
+        self.names, self.paths = {}, {}   # 照合する値 → 指定された値
+        self.unused = []                  # まだ一致していない、指定された値
+        for value in values or ():
+            key = value.replace(os.altsep, os.sep) if os.altsep else value
+            key = key.rstrip(os.sep)
+            if key:
+                (self.paths if os.sep in key else self.names)[key] = value
+                self.unused.append(value)
+
+    def under(self, directory):
+        """directory を走査するときの、パスのキーから指定された値への辞書を返す。
+
+        「docs/api」のようなパスは、カレントか走査対象のディレクトリから数える。
+        """
+        return {_path_key(os.path.join(base, key)): value
+                for key, value in self.paths.items() for base in ("", directory)}
+
+    def match(self, root, name, keys):
+        value = self.names.get(name)
+        if value is None and keys:
+            value = keys.get(_path_key(os.path.join(root, name)))
+        if value in self.unused:
+            self.unused.remove(value)
+        return value is not None
 
 
 def iter_files(paths, extra_excludes, missing, tool_path=None,
@@ -2855,16 +3321,17 @@ def iter_files(paths, extra_excludes, missing, tool_path=None,
     ディレクトリ走査ではツール本体と Git の無視対象を除外する。プロジェクト直下に
     置かれた場合でも、同じディレクトリの他のファイルは走査する。直接指定された
     ファイルやディレクトリは、無視対象でも走査する。一覧を取得できない
-    ディレクトリは unreadable に追記する。
+    ディレクトリは unreadable に追記する。どれにも一致しない --exclude の値は、
+    綴りの誤りや対応していないワイルドカードなどとみて警告する。
     """
     def on_error(ex):
         print("警告: ディレクトリを読み取れません: %s (%s)"
-              % (ex.filename, ex.strerror), file=sys.stderr)
+              % (_printable(ex.filename), ex.strerror), file=sys.stderr)
         if unreadable is not None:
             unreadable.append(ex.filename)
 
-    names, exclude_paths = _split_excludes(extra_excludes)
-    excludes = set(DEFAULT_EXCLUDES) | names
+    excludes = _Excludes(extra_excludes)
+    walked = False
     tool = os.path.realpath(tool_path or __file__)
     for p in paths:
         if os.path.isfile(p):
@@ -2872,26 +3339,27 @@ def iter_files(paths, extra_excludes, missing, tool_path=None,
             continue
         if not os.path.isdir(p):
             missing.append(p)
-            print("警告: 存在しないパス: %s" % p, file=sys.stderr)
+            print("警告: 存在しないパス: %s" % _printable(p), file=sys.stderr)
             continue
         ignored = git_ignored_paths(p) if use_gitignore else set()
         if ignored and _is_entirely_ignored(p):
             # 「gen/*」のように中身が無視対象でも、直接指定されたら走査する
             ignored = set()
-        # 「docs/api」のようなパスは、カレントか走査対象のディレクトリから数える
-        excluded = {_path_key(os.path.join(base, x))
-                    for x in exclude_paths for base in ("", p)}
+        walked = True
+        keys = excludes.under(p)
         for root, dirs, files in os.walk(p, onerror=on_error):
             # 入れ子のリポジトリ(サブモジュールなど)には、その .gitignore も適用する
             if use_gitignore and root != p \
                     and (".git" in dirs or ".git" in files):
                 ignored |= git_ignored_paths(root)
             dirs[:] = sorted(
-                d for d in dirs if d not in excludes
-                and not (excluded and _path_key(os.path.join(root, d)) in excluded)
+                d for d in dirs
+                if not excludes.match(root, d, keys) and d not in DEFAULT_EXCLUDES
                 and not (ignored and _path_key(os.path.join(root, d)) in ignored))
             for name in sorted(files):
                 full = os.path.join(root, name)
+                if excludes.match(root, name, keys):
+                    continue
                 if ignored and _path_key(full) in ignored:
                     continue
                 if name == os.path.basename(tool) \
@@ -2899,6 +3367,10 @@ def iter_files(paths, extra_excludes, missing, tool_path=None,
                     continue
                 if _is_walkable_file(full):
                     yield full
+    if walked:
+        for value in excludes.unused:
+            print("警告: --exclude に一致するファイルやディレクトリがありません: %s"
+                  % _printable(value), file=sys.stderr)
 
 
 # ---------------------------------------------------------------------------
@@ -3896,6 +4368,91 @@ def selftest():
                   ("关\n追記\n", False))
         os.unlink(p)
 
+        # --- 修正してよい部分だけを直す(期待値との比較) ---
+        for label, name, text, expected, *flags in (
+                ("Ruby の =begin の中の引用符", "k1.rb",
+                 "=begin\nIt's <<EOS\n=end\nt = \"# 关\" # 关\n",
+                 "=begin\nIt's <<EOS\n=end\nt = \"# 关\" # 関\n"),
+                ("Ruby の除算と三項演算子", "k2.rb",
+                 "n = total /size\nx = \"#1 关\" # 关\ny = z ?'a':'b' # 关\nw ?' # 关\n",
+                 "n = total /size\nx = \"#1 关\" # 関\ny = z ?'a':'b' # 関\nw ?' # 関\n"),
+                ("Rust のライフタイム", "k3.rs",
+                 "const M: &'static str = \"a // 关\"; // 关\nlet c = '\"'; // 关\n",
+                 "const M: &'static str = \"a // 关\"; // 関\nlet c = '\"'; // 関\n"),
+                ("Lisp の quote", "k4.el", "(f \"a ; 关\" 'b) ; 关\n",
+                 "(f \"a ; 关\" 'b) ; 関\n"),
+                ("YAML の複数行の引用符", "k5.yml", "c: \"か\n  # 关\n  d\" # 关\n",
+                 "c: \"か\n  # 关\n  d\" # 関\n"),
+                ("YAML のブロックの字下げ指定", "k6.yml",
+                 "a: |2\n      b\n  # 关\n--- |\n# 关\n...\n? |\n  # 关\nf: x # 关\n",
+                 "a: |2\n      b\n  # 关\n--- |\n# 关\n...\n? |\n  # 关\nf: x # 関\n"),
+                ("YAML の続きの行はキーではない", "k7.yml", "a: \"か\n  关键: 关\"\n",
+                 "a: \"か\n  関鍵: 関\"\n", "--l10n"),
+                ("YAML の入れ子の zh", "k8.yml",
+                 "t:\n  zh: 关\n  ja: 关\nl:\n  zh-CN:\n  - 关\nm: {zh: 关, ja: 关}\n",
+                 "t:\n  zh: 关\n  ja: 関\nl:\n  zh-CN:\n  - 关\nm: {zh: 关, ja: 関}\n",
+                 "--l10n"),
+                ("JSON の zh", "k9.json",
+                 '{"ja": "关か", "zh": "关", "zh-CN": {"a": ["关"]}, "b": "关"}\n',
+                 '{"ja": "関か", "zh": "关", "zh-CN": {"a": ["关"]}, "b": "関"}\n'),
+                ("HTML の lang", "k10.html",
+                 '<p>关か</p><div lang="zh">关<b lang="ja">关</b><br>关</div>关\n',
+                 '<p>関か</p><div lang="zh">关<b lang="ja">関</b><br>关</div>関\n'),
+                ("XLIFF の言語", "k11.xliff",
+                 '<file original="a>b" target-language="zh"><target>关</target></file>'
+                 '<file target-language="ja"><target>关か</target>'
+                 '<target xml:lang="zh-CN">关</target></file>\n',
+                 '<file original="a>b" target-language="zh"><target>关</target></file>'
+                 '<file target-language="ja"><target>関か</target>'
+                 '<target xml:lang="zh-CN">关</target></file>\n', "--l10n"),
+                (".po の1行のヘッダー", "k12.po",
+                 'msgid ""\nmsgstr "A: b\\nLanguage: zh_CN\\n"\n\nmsgid "か"\nmsgstr "关"\n',
+                 'msgid ""\nmsgstr "A: b\\nLanguage: zh_CN\\n"\n\nmsgid "か"\nmsgstr "关"\n',
+                 "--l10n"),
+                ("HTML の属性", "k13.html",
+                 "<a href=关.html data-k='关' onclick=\"f('关')\" title=\"关\">value=\"关\" か</a>\n",
+                 "<a href=关.html data-k='关' onclick=\"f('关')\" title=\"関\">value=\"関\" か</a>\n"),
+                ("かなを含む URL", "k14.md",
+                 "https://a.jp/ガイド/关 <https://a.jp/ガイド关> https://a.jpを关/门\n",
+                 "https://a.jp/ガイド/关 <https://a.jp/ガイド关> https://a.jpを関/門\n"),
+                ("CSV の引用符の中の URL", "k15.csv",
+                 "か,\"https://a.jp/a,关\",https://a.jp/a,关\n",
+                 "か,\"https://a.jp/a,关\",https://a.jp/a,関\n"),
+                ("JSON の参照", "k16.json",
+                 '{"か": {"关": {"$ref": "#/defs/关"}}, "required": ["关"], "p": "a/关.js", "门": "门"}\n',
+                 '{"か": {"关": {"$ref": "#/defs/关"}}, "required": ["关"], "p": "a/关.js", "门": "門"}\n'),
+                ("reStructuredText のリンク先", "k17.rst",
+                 "か关\n.. image:: 关.png\n.. toctree::\n\n   关/a\n\n`关 <关.html>`_ :doc:`关`\n",
+                 "か関\n.. image:: 关.png\n.. toctree::\n\n   关/a\n\n`関 <关.html>`_ :doc:`关`\n"),
+                ("AsciiDoc のリンク先", "k18.adoc", "か link:关.html[关] image::关.png[]\n",
+                 "か link:关.html[関] image::关.png[]\n"),
+                ("TeX のファイル名", "k19.tex", "か关 \\includegraphics[a]{关.png}\n",
+                 "か関 \\includegraphics[a]{关.png}\n"),
+                ("wiki リンク", "k20.md", "か关 [[关]] ![[关.png|关]]\n",
+                 "か関 [[关]] ![[关.png|関]]\n"),
+                ("引用とリストの見出し", "k21.md", "[か](#关) [き](#门)\n\n> # 关\n\n- # 门\n",
+                 "[か](#関) [き](#門)\n\n> # 関\n\n- # 門\n"),
+                ("複数行の見出しと ID", "k22.md", "[か](#关-门) [き](#开)\n\n关\n门\n===\n\n# 时 {#开}\n",
+                 "[か](#関-門) [き](#開)\n\n関\n門\n===\n\n# 時 {#開}\n"),
+                ("自分自身へのリンク", "k23.md", "[か](./k23.md#关) [き](b.md#关)\n\n# _关_\n",
+                 "[か](./k23.md#関) [き](b.md#关)\n\n# _関_\n"),
+                ("直せないリンクの見出し", "k24.md", "[か](#%E5%85%B3)\n\n> # 关\n",
+                 "[か](#%E5%85%B3)\n\n> # 关\n"),
+                ("引用の中の行をまたぐコード", "k25.md", "> か `a\n> b` と `关` 关\n",
+                 "> か `a\n> b` と `关` 関\n"),
+                ("Markdown の style", "k26.md", "<style>.关{}</style>\n`<script>` 关か\n",
+                 "<style>.关{}</style>\n`<script>` 関か\n"),
+                ("誤字ではない後程", "k27.md", "3日後程度、午後程なく。後程\n",
+                 "3日後程度、午後程なく。後ほど\n", "--fix-words"),
+                ("SCSS の url", "k28.scss", "a{b:url(//a.jp/关.png)} // 关\n",
+                 "a{b:url(//a.jp/关.png)} // 関\n"),
+                ("タグのない Blade", "k29.php", "@if(a)\n<p>C# 关</p>\n",
+                 "@if(a)\n<p>C# 关</p>\n"),
+                ("nginx のコメント", "k30.conf", "listen 80;#关\na C#关\n",
+                 "listen 80;#関\na C#关\n")):
+            check(label, run(name, text, "--fix", *flags)[1], expected)
+            os.unlink(os.path.join(d, name))
+
         # --exclude は末尾の区切りやパスも受け付ける
         tree = os.path.join(d, "ex")
         for sub in ("docs/api", "src/api"):
@@ -3903,10 +4460,15 @@ def selftest():
             with open(os.path.join(tree, sub, "a.md"), "w", encoding="utf-8") as h:
                 h.write("关\n")
         for value, expected in (("docs/", ["src/api/a.md"]), ("./docs", ["src/api/a.md"]),
-                                ("docs/api", ["src/api/a.md"]), ("api", [])):
+                                ("docs/api", ["src/api/a.md"]), ("api", []),
+                                ("docs/api/a.md", ["src/api/a.md"]), ("a.md", [])):
             check("--exclude " + value,
                   [os.path.relpath(x, tree).replace(os.sep, "/")
                    for x in iter_files([tree], [value], [])], expected)
+        with contextlib.redirect_stderr(io.StringIO()) as buf:
+            found = list(iter_files([tree], ["docs/*"], []))
+        check("--exclude の一致しない値", (len(found), "docs/*" in buf.getvalue()),
+              (2, True))
         shutil.rmtree(tree)
 
         # 制御文字を端末にそのまま出さない
@@ -3917,6 +4479,9 @@ def selftest():
             main([p])
         check("制御文字の表示", ("\x1b" in buf.getvalue(), "\\x1b[2K" in buf.getvalue()),
               (False, True))
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            print_diff("a\x1b[2K.md", ["关\n"], ["関\n"])
+        check("diff のファイル名の制御文字", "\x1b" in buf.getvalue(), False)
         os.unlink(p)
 
         # 書き込めないファイルがあっても、残りのファイルは修正する
@@ -4020,7 +4585,8 @@ def main(argv=None):
     ap.add_argument("--ext", nargs="*", default=[],
                     help="追加で走査する拡張子 (例: --ext .tex .org)")
     ap.add_argument("--exclude", nargs="*", default=[],
-                    help="除外するディレクトリの名前かパスを追加")
+                    help="除外するディレクトリやファイルの名前かパスを追加"
+                         "(ワイルドカードは使えない)")
     ap.add_argument("--encoding", default="utf-8", help="入力エンコーディング"
                     "(書き戻しにも同じものを使う)")
     ap.add_argument("--l10n", action="store_true",
@@ -4162,7 +4728,8 @@ def main(argv=None):
             try:
                 apply_fix(r.path, r.old, r.new, args.backup, r.enc, stream)
             except (OSError, UnicodeError) as ex:
-                print("エラー: 修正を書き込めません: %s (%s)" % (r.path, ex),
+                print("エラー: 修正を書き込めません: %s (%s)"
+                      % (_printable(r.path), _printable(ex)),
                       file=sys.stderr)
                 exit_code = 2
 
@@ -4179,5 +4746,5 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         sys.exit(130)
     except Exception as ex:  # 整形されていない例外はここで拾って exit 2
-        print("エラー: %s" % ex, file=sys.stderr)
+        print("エラー: %s" % _printable(ex), file=sys.stderr)
         sys.exit(2)
