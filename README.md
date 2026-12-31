@@ -43,7 +43,7 @@ Add `--l10n` to scan translation files. It reads values and leaves keys alone.
 python3 ja_kanji_lint.py locales/ja --l10n
 ```
 
-Supported formats are `.po`, `.pot`, `.strings`, `.stringsdict`, `.xliff`, `.xlf`, `.properties`, `.arb`, `.resx`, `.ftl`, `.yml`, and `.yaml`. JSON is always scanned, and `--fix` does not change its keys. Directories named for a Chinese locale, such as `zh-Hans.lproj` or `zh_CN`, are skipped.
+Supported formats are `.po`, `.pot`, `.strings`, `.stringsdict`, `.xliff`, `.xlf`, `.properties`, `.arb`, `.resx`, `.ftl`, `.yml`, and `.yaml`. JSON is always scanned, and `--fix` does not change its keys. Files that declare a Chinese translation are skipped: `target-language` in XLIFF, `Language` in `.po`, and `@@locale` in ARB. So is the part of a YAML file under a key such as `zh-CN:`.
 
 If you do not read Japanese, have a Japanese speaker confirm `ambiguous` findings. Many of them are correct Japanese.
 
@@ -89,27 +89,27 @@ A common tip is to save a file as Shift-JIS and treat garbled characters as non-
 | `--include-strings` | Scan whole code lines, including string literals |
 | `--all` | Treat other text files as documents (binary files, files that cannot be decoded, and backups are skipped) |
 | `--ext .tex .org` | Scan more extensions as documents |
-| `--exclude dir1 dir2` | Exclude more directory names |
+| `--exclude dir1 dir2` | Exclude more directories, by name (`docs`) or by path (`docs/api`, relative to the current or the scanned directory) |
 | `--no-gitignore` | Also scan files ignored by Git |
 | `--no-skip-zh` | Turn off the automatic skip for Chinese documents |
 | `--words typos.json` | Load more word typos from JSON |
-| `--encoding ENC` | Input encoding, also used when writing (UTF-16/32 keep their byte order and BOM) |
+| `--encoding ENC` | Input encoding, also used when writing (UTF-16/32 keep their byte order and BOM). A BOM takes priority, and with UTF-16/32, files without a BOM that are valid UTF-8 are read as UTF-8 |
 | `--max-size MB` | Largest file to scan, in MB (default `10`, `0` for no limit). Larger files are reported as errors |
 | `--selftest` | Run the built-in tests and exit |
 
 Put paths before `--ext` and `--exclude`, because those options accept several values.
 
-Exit codes are `0` for no findings, `1` for findings, and `2` for errors such as a missing path, an unreadable file or directory, or a fix that could not be written. The code reflects the state before fixes, so a successful `--fix` still exits `1`.
+Exit codes are `0` for no findings, `1` for findings, and `2` for errors such as a missing path, an unreadable file or directory, or a fix that could not be written, for example because the file changed after it was scanned. The code reflects the state before fixes, so a successful `--fix` still exits `1`.
 
 ### What gets scanned
 
 - **Documents** (`.md`, `.txt`, `.html`, `.json`, `.csv`, and others): the whole file.
-- **Source code** (`.py`, `.ts`, `.go`, `.sql`, `.sh`, and others): comments only. Block comments include `/* */` (nested ones too in Swift, Rust, Kotlin, Scala, and Dart), Vue `<!-- -->`, Lua `--[[ ]]`, Haskell `{- -}`, and Ruby `=begin`/`=end`. Multi-line strings such as Python docstrings, JavaScript template literals, and quoted shell strings, and here-documents in shell, Ruby, and PHP, are not treated as comments. Neither is a string whose embedded expression uses the same quotes, such as `"${map["key"]}"` in Kotlin. This works in Python, JavaScript, TypeScript, Kotlin, Swift, Dart, Scala, C#, Ruby, PHP, and SCSS. Ruby `%` literals such as `%(…)` and `%w[…]`, and regular expressions on one line, are also read as strings.
-- **Reported but never auto-fixed:** URLs, Markdown link targets, fenced and inline code in Markdown, HTML attributes that hold links or names (such as `href`, `src`, `id`, and `class`), JSON keys, and placeholders in JSON and translation files. Placeholders are `{name}`, `{{name}}`, `%{name}`, `%(name)s`, `%name%`, Fluent `{ $name }`, and XLIFF tags. The text inside ICU plural and select branches is still fixed.
+- **Source code** (`.py`, `.ts`, `.go`, `.sql`, `.sh`, and others): comments only. Block comments include `/* */` (nested ones too in Swift, Rust, Kotlin, Scala, and Dart), Vue `<!-- -->`, Lua `--[[ ]]`, Haskell `{- -}`, and Ruby `=begin`/`=end`. Multi-line strings such as Python docstrings, JavaScript template literals, C# `@"…"`, and quoted shell, Ruby, and PHP strings, YAML block scalars (`|` and `>`), and here-documents in shell, Ruby, and PHP, are not treated as comments. Neither is a string whose embedded expression uses the same quotes, such as `"${map["key"]}"` in Kotlin. This works in Python, JavaScript, TypeScript, Kotlin, Swift, Dart, Scala, C#, Ruby, PHP, and SCSS. Ruby `%` literals such as `%(…)` and `%w[…]`, and regular expressions, are also read as strings. HTML outside PHP tags and data after Ruby `__END__` are not scanned.
+- **Reported but never auto-fixed:** URLs, Markdown link targets, fenced and inline code in Markdown, HTML attributes that hold links or names (such as `href`, `src`, `id`, and `class`), `<style>` and `<script>` in HTML files, JSON keys, and placeholders in JSON and translation files. Placeholders are `{name}`, `{{name}}`, `%{name}`, `%(name)s`, `%name%`, Fluent `{ $name }`, and XLIFF tags. The text inside ICU plural and select branches is still fixed. A Markdown link to a heading in the same file is fixed together with the heading, and if the link cannot be fixed, the heading is left alone.
 - **Skipped by default:** directories such as `.git`, `node_modules`, `venv`, `build`, and `dist`.
 - **Files ignored by Git are skipped** when you scan a directory in a Git repository, including nested repositories. Tracked files are still scanned, and so is any file you pass directly, or a directory you pass directly whose contents are all ignored. Use `--no-gitignore` to scan ignored files. If Git cannot run, the tool prints a warning and scans them.
 - **Symbolic links are not followed** when you scan a directory, so `--fix` does not change files outside it. A link you pass directly is followed.
-- **Chinese documents are skipped** when the file name has a token such as `zh`, `zh-CN`, or `cn`, or when a document has no kana and 10 or more Chinese characters. Characters that are also common in Japanese, such as `机` and `澤`, count only inside Chinese words. Use `--no-skip-zh` to scan them.
+- **Chinese documents are skipped** when the file name has a token such as `zh`, `zh-CN`, or `cn`, when one of the three nearest directories is named for a Chinese locale, such as `zh`, `zh_CN`, or `zh-Hans.lproj`, or when a document has no kana and 10 or more Chinese characters. Characters that are also common in Japanese, such as `机` and `澤`, count only inside Chinese words. Use `--no-skip-zh` to scan them.
 
 ### Using it in CI
 
@@ -140,7 +140,8 @@ Character mappings live in `ja_kanji_lint.py`. `_MAP_SRC` holds auto-fixes, and 
 
 - A clean result does not prove that a text has no Chinese. Characters shared by both languages, and Taiwanese forms that are not in the tables, are not reported.
 - The tool maps characters and does not translate words. For example, `软件` becomes `軟件`, not `ソフトウェア`.
-- Comment detection is heuristic. A line with an odd number of quotes, or a multi-line string in a language not listed above, such as Rust, can make it treat string contents as a comment. In Ruby, `#{` outside an embedded expression is never read as the start of a comment, so a comment that starts with `#{` is missed.
+- Comment detection is heuristic. A line where a quote never closes, or a multi-line string in a language not listed above, such as Rust, can make it treat string contents as a comment. In Ruby, `#{` outside an embedded expression is never read as the start of a comment, so a comment that starts with `#{` is missed.
+- Links from other files to a heading are not updated when `--fix` changes the heading.
 - In Markdown, code blocks marked only by indentation are not recognized as code, so `--fix` can change them.
 - Binary documents such as `.docx`, `.pdf`, and `.pptx` are not supported. Export them to text first.
 - Always review `--diff` before running `--fix`.
@@ -192,7 +193,7 @@ python3 ja_kanji_lint.py --selftest
 python3 ja_kanji_lint.py locales/ja --l10n
 ```
 
-対応形式は `.po` `.pot` `.strings` `.stringsdict` `.xliff` `.xlf` `.properties` `.arb` `.resx` `.ftl` `.yml` `.yaml` です。JSON は常に走査され、`--fix` でもキーは変更されません。`zh-Hans.lproj` や `zh_CN` のように中国語ロケールを示すディレクトリは除外します。
+対応形式は `.po` `.pot` `.strings` `.stringsdict` `.xliff` `.xlf` `.properties` `.arb` `.resx` `.ftl` `.yml` `.yaml` です。JSON は常に走査され、`--fix` でもキーは変更されません。中国語訳と宣言しているファイル(XLIFF の `target-language`、`.po` の `Language`、ARB の `@@locale`)と、YAML の `zh-CN:` のようなキーの下は除外します。
 
 日本語が読めない場合、`ambiguous`(要確認)の結果は日本語話者に確認してもらってください。正しい日本語であることも多くあります。
 
@@ -238,27 +239,27 @@ python3 ja_kanji_lint.py locales/ja --l10n
 | `--include-strings` | コード行全体(文字列リテラルを含む)を走査する |
 | `--all` | その他のテキストファイルも文書として走査する(バイナリ、デコードできないファイル、バックアップは除外) |
 | `--ext .tex .org` | 文書として走査する拡張子を追加する |
-| `--exclude dir1 dir2` | 除外するディレクトリ名を追加する |
+| `--exclude dir1 dir2` | 除外するディレクトリを、名前(`docs`)かパス(`docs/api`。カレントか走査対象のディレクトリから数える)で追加する |
 | `--no-gitignore` | Git の無視対象も走査する |
 | `--no-skip-zh` | 中国語文書の自動除外を無効にする |
 | `--words typos.json` | 追加の誤字辞書 JSON を読み込む |
-| `--encoding ENC` | 入力エンコーディングを指定する(書き戻しにも使用。UTF-16/32 はバイト順と BOM を保持) |
+| `--encoding ENC` | 入力エンコーディングを指定する(書き戻しにも使用。UTF-16/32 はバイト順と BOM を保持)。BOM があればそちらを優先し、UTF-16/32 の指定時も、BOM がなく UTF-8 として読めるファイルは UTF-8 として扱う |
 | `--max-size MB` | 走査するファイルサイズの上限を MB で指定する(既定 `10`、`0` で上限なし)。超えたファイルはエラーとして報告する |
 | `--selftest` | 内部テストを実行して終了する |
 
 `--ext` と `--exclude` は複数の値を受け取るため、パスはこれらより前に指定してください。
 
-終了コードは `0`=検出なし、`1`=検出あり、`2`=エラー(存在しないパス、読み取れないファイルやディレクトリ、修正を書き込めないファイルなど)です。修正前の状態を反映するため、`--fix` が成功しても `1` を返します。
+終了コードは `0`=検出なし、`1`=検出あり、`2`=エラー(存在しないパス、読み取れないファイルやディレクトリ、走査後に変更されたなどの理由で修正を書き込めないファイルなど)です。修正前の状態を反映するため、`--fix` が成功しても `1` を返します。
 
 ### 走査の範囲
 
 - **ドキュメント**(`.md` `.txt` `.html` `.json` `.csv` など): ファイル全体
-- **ソースコード**(`.py` `.ts` `.go` `.sql` `.sh` など): コメントのみ。ブロックコメントは `/* */`(Swift・Rust・Kotlin・Scala・Dart では入れ子も可)、Vue の `<!-- -->`、Lua の `--[[ ]]`、Haskell の `{- -}`、Ruby の `=begin`/`=end` に対応しています。Python の docstring、JavaScript のテンプレートリテラル、シェルの引用符などの複数行文字列と、シェル・Ruby・PHP のヒアドキュメントは、コメントとして扱いません。Kotlin の `"${map["key"]}"` のように、埋め込んだ式の中で同じ引用符を使う文字列も同様です(Python・JavaScript・TypeScript・Kotlin・Swift・Dart・Scala・C#・Ruby・PHP・SCSS に対応)。Ruby の `%(…)` や `%w[…]` などの % 記法と、1行に収まる正規表現も文字列として扱います。
-- **報告はするが自動修正しない部分:** URL、Markdown のリンク先、Markdown のコードブロック(フェンス)とインラインコード、リンクや名前を持つ HTML の属性(`href` `src` `id` `class` など)、JSON のキー、JSON と翻訳ファイルのプレースホルダー(`{name}` `{{name}}` `%{name}` `%(name)s` `%name%`、Fluent の `{ $name }`、XLIFF のタグ)。ICU 形式の plural や select の分岐にある訳文は修正します
+- **ソースコード**(`.py` `.ts` `.go` `.sql` `.sh` など): コメントのみ。ブロックコメントは `/* */`(Swift・Rust・Kotlin・Scala・Dart では入れ子も可)、Vue の `<!-- -->`、Lua の `--[[ ]]`、Haskell の `{- -}`、Ruby の `=begin`/`=end` に対応しています。Python の docstring、JavaScript のテンプレートリテラル、C# の `@"…"`、シェル・Ruby・PHP の引用符などの複数行文字列、YAML のブロックスカラー(`|` と `>`)と、シェル・Ruby・PHP のヒアドキュメントは、コメントとして扱いません。Kotlin の `"${map["key"]}"` のように、埋め込んだ式の中で同じ引用符を使う文字列も同様です(Python・JavaScript・TypeScript・Kotlin・Swift・Dart・Scala・C#・Ruby・PHP・SCSS に対応)。Ruby の `%(…)` や `%w[…]` などの % 記法と正規表現も文字列として扱います。PHP のタグの外の HTML と、Ruby の `__END__` 以降のデータは走査しません。
+- **報告はするが自動修正しない部分:** URL、Markdown のリンク先、Markdown のコードブロック(フェンス)とインラインコード、リンクや名前を持つ HTML の属性(`href` `src` `id` `class` など)、HTML ファイルの `<style>` と `<script>`、JSON のキー、JSON と翻訳ファイルのプレースホルダー(`{name}` `{{name}}` `%{name}` `%(name)s` `%name%`、Fluent の `{ $name }`、XLIFF のタグ)。ICU 形式の plural や select の分岐にある訳文は修正します。同じ Markdown ファイルの見出しへのリンクは見出しと一緒に修正し、リンクを直せない場合は見出しも修正しません
 - **既定で除外:** `.git` `node_modules` `venv` `build` `dist` などのディレクトリ
 - **Git の無視対象も除外:** Git リポジトリ内のディレクトリを走査するときは、`.gitignore` などで無視されたファイルを除外します(入れ子のリポジトリも含む)。追跡済みのファイル、直接指定したファイル、直接指定したディレクトリのうち中身がすべて無視対象のものは走査します。無視対象も走査するには `--no-gitignore` を指定します。Git を実行できない場合は、警告を表示して走査します。
 - **シンボリックリンクはたどらない:** ディレクトリの走査では、`--fix` がその外のファイルを変更しないよう、リンクをたどりません。直接指定したリンクはたどります。
-- **中国語文書の自動除外:** ファイル名に `zh` `zh-CN` `cn` などの区切りを含むものと、かなが1文字もなく中国語系の字が10件以上ある文書は除外します。`机` や `澤` のように日本語でもよく使う字は、中国語の語に含まれるときだけ数えます。走査するには `--no-skip-zh` を指定します。
+- **中国語文書の自動除外:** ファイル名に `zh` `zh-CN` `cn` などの区切りを含むもの、直近3階層のディレクトリ名が `zh` `zh_CN` `zh-Hans.lproj` のように中国語ロケールを示すものと、かなが1文字もなく中国語系の字が10件以上ある文書は除外します。`机` や `澤` のように日本語でもよく使う字は、中国語の語に含まれるときだけ数えます。走査するには `--no-skip-zh` を指定します。
 
 ### CI での利用
 
@@ -289,7 +290,8 @@ python3 ja_kanji_lint.py path/to/project --words typos.json --fix --fix-words
 
 - 検出なしの結果は、中国語が含まれないことの証明にはなりません。日中共通の字や、対応表にない台湾の字形は報告されません。
 - 字の対応のみを扱い、単語は翻訳しません。たとえば `软件` は `ソフトウェア` ではなく `軟件` になります。
-- コメント検出はヒューリスティクスです。引用符の個数が奇数の行や、上に挙げていない言語(Rust など)の複数行文字列では、文字列の中身をコメントとして扱うことがあります。Ruby では、埋め込んだ式の外にある `#{` をコメントの始まりとみなさないため、`#{` で始まるコメントは検出しません。
+- コメント検出はヒューリスティクスです。引用符が閉じない行や、上に挙げていない言語(Rust など)の複数行文字列では、文字列の中身をコメントとして扱うことがあります。Ruby では、埋め込んだ式の外にある `#{` をコメントの始まりとみなさないため、`#{` で始まるコメントは検出しません。
+- `--fix` が見出しを変えても、ほかのファイルからその見出しへのリンクは更新しません。
 - Markdown の字下げだけで示したコードブロックは、コードとして認識しないため、`--fix` で書き換わることがあります。
 - `.docx` `.pdf` `.pptx` などのバイナリ文書には対応していません。テキストに書き出してからご利用ください。
 - `--fix` の前に、必ず `--diff` で内容を確認してください。
