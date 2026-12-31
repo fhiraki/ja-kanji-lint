@@ -42,6 +42,7 @@ import subprocess
 import sys
 import tempfile
 import unicodedata
+import urllib.parse
 from collections import namedtuple
 
 # ---------------------------------------------------------------------------
@@ -83,7 +84,7 @@ _MAP_SRC = """
 哑:唖 备:備 头:頭 奋:奮 奖:奨 妇:婦 娱:娯 孙:孫 实:実 审:審
 宫:宮 宾:賓 对:対 寻:尋 导:導 层:層 岁:歳 岛:島 币:幣 帅:帥
 师:師 张:張 弹:弾 强:強 归:帰 扩:拡 扫:掃 扬:揚 执:執 苏:蘇
-为:為 书:書 释:釈 钟:鐘 沟:溝 洁:潔 狮:獅 猎:猟 暂:暫 笔:筆
+为:為 书:書 释:釈 沟:溝 洁:潔 狮:獅 猎:猟 暂:暫 笔:筆
 骗:騙 驻:駐 骑:騎 鲜:鮮 贰:弐 杂:雑 齐:斉 矿:鉱 疗:療 說:説
 稅:税 歲:歳 絕:絶 鄉:郷 內:内 负:負 见:見 贝:貝 专:専 乐:楽
 乌:烏 尝:嘗 剑:剣 阅:閲 戶:戸 樱:桜 姬:姫 濑:瀬 绫:綾 萨:薩
@@ -120,6 +121,7 @@ AMBIGUOUS = {
     "并": ["並", "併"],   # 并且→並びに/併せて
     "划": ["画", "劃"],   # 计划→計画
     "冲": ["衝", "沖"],
+    "钟": ["鐘", "鍾"],   # 时钟→時鐘 / 人名の钟→鍾
     "历": ["歴", "暦"],   # 历史→歴史 / 日历→日暦
     # 旧字体は人名(例: 西澤, 廣田, 櫻井, 圓谷, 邊)に意図的に使われるため自動修正しない
     "澤": ["沢"],
@@ -371,6 +373,7 @@ MULTILINE_STRINGS = {
     ".dart": {'"""': True, "'''": True},
     ".kt": {'"""': False}, ".scala": {'"""': False},
     ".cs": {'"""': False},
+    ".php": {'"': True, "'": True}, ".rb": {'"': True, "'": True},
     ".lua": {"[[": False, "[=[": False, "[==[": False},
     ".graphql": {'"""': True},
     ".toml": {'"""': True, "'''": False},
@@ -378,6 +381,9 @@ MULTILINE_STRINGS = {
 
 # 正規表現リテラル(/…/)のある拡張子
 REGEX_LITERAL_EXTS = {".js", ".jsx", ".ts", ".tsx", ".vue"}
+
+# 行末の「\\」で次の行へ続く文字列のほかに、複数行の文字列を扱わない拡張子
+CONTINUED_STRING_EXTS = {".c", ".h", ".cpp", ".cc", ".hpp", ".m"}
 
 # 複数行の引用符とヒアドキュメントを mask_shell で取り除く拡張子
 SHELL_EXTS = {".sh", ".bash", ".zsh"}
@@ -435,6 +441,8 @@ SYNTAX = {
     ".yml": Syntax(word_start="", raw_quotes="'"),
     ".yaml": Syntax(word_start="", raw_quotes="'"),
     ".toml": Syntax(raw_quotes="'"),
+    ".ini": Syntax(word_start=""), ".cfg": Syntax(word_start=""),
+    ".conf": Syntax(word_start=""),
     ".php": Syntax(not_before="["),
     ".rb": Syntax(not_before="{"),
     ".sql": Syntax(raw_quotes="'\"", maybe_escaped=True),
@@ -513,19 +521,32 @@ BACKUP_SUFFIX = ".bak-ja-kanji-lint"
 ZH_NAME_RE = re.compile(r"(?:^|[_\-.])(zh(?:[-_](?:cn|tw|hans|hant))?|cn)(?:[_\-.]|$)",
                         re.IGNORECASE)
 
-# --l10n 時に中国語ロケールと判定するディレクトリ名(zh-Hans.lproj, zh_CN など)。
+# --l10n 時に中国語ロケールと判定する、利用者が指定したパスのディレクトリ名(zh-Hans.lproj, zh_CN など)。
 # 「cn」単独はプロジェクト名などと紛れるため、ディレクトリ名では判定しない。
 ZH_DIR_RE = re.compile(r"(?:^|[_\-.])zh(?:[-_](?:cn|tw|hk|sg|hans|hant|r[a-z]{2}))?"
                        r"(?:[_\-.]|$)", re.IGNORECASE)
-# 「.」などの指定でパスに現れない親ディレクトリ用。利用者が指定した名前ではない
-# ため、「zh-tools」のようなプロジェクト名を除き、ロケール名だけのものに限る。
+# --l10n がないときと、「.」などの指定でパスに現れない親ディレクトリ用。
+# 「zh-tools」のようなプロジェクト名を除き、ロケール名だけのものに限る。
 ZH_LOCALE_RE = re.compile(r"zh(?:[-_](?:hans|hant))?(?:[-_](?:cn|tw|hk|sg|mo))?"
                           r"(?:\.lproj)?", re.IGNORECASE)
 
+# 翻訳ファイル自身による、訳文の言語の宣言
+_ZH_TAG = r"zh(?:[-_][A-Za-z0-9_\-]*)?"
+_PO_ZH_RE = re.compile(r'^"Language:\s*%s\s*(?:\\n)?"' % _ZH_TAG, re.M | re.I)
+_ARB_ZH_RE = re.compile(r'"@@locale"\s*:\s*"%s"' % _ZH_TAG, re.I)
+_XLIFF_LANG_RE = re.compile(
+    r"<(?:file|xliff)\b[^<>]*?\s(?:target-language|trgLang)\s*=\s*[\"']([^\"'<>]*)[\"']"
+    r"|<file\b", re.I)
+_YAML_ZH_RE = re.compile(r"([\"']?)%s\1\s*:(?=\s|$)" % _ZH_TAG, re.I)
+
 # --fix で書き換えない領域(検出結果としては報告する)
 # 長い英数字列で計算量が行長の2乗にならないよう、語の先頭でのみ照合を始める
-_URL_RE = re.compile(r"(?<![A-Za-z0-9+.\-])[A-Za-z0-9+.\-]+://"
-                     r"[^\s<>\"'`)\]」』、。，]+")
+# 後ろに続く本文を含めないよう、全角の記号・かな・表の区切りで終わる
+_URL = (r"(?<![A-Za-z0-9+.\-])[A-Za-z0-9+.\-]+://"
+        r"[^\s<>\"'`)\]|\u3001-\u3003\u3008-\u3011\u3014-\u301f\u3041-\u30ff"
+        r"\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff9f%s]+")
+_URL_RE = re.compile(_URL % "")
+_CSV_URL_RE = re.compile(_URL % ",")
 # シェルのヒアドキュメント。終端の語は引用符や「\\」を含んでよい(<<\\EOF など)
 _SHELL_HEREDOC_RE = re.compile(r"<<(-?)[ \t]*((?:'[^']*'|\"[^\"]*\"|\\."
                                r"|[^\s;&|()<>'\"\\`])+)")
@@ -533,10 +554,23 @@ _SHELL_WORD_QUOTES_RE = re.compile(r"'([^']*)'|\"([^\"]*)\"|\\(.)")
 _RUBY_HEREDOC_RE = re.compile(r"(?<![<\w)\]])<<([~-]?)([\"'`]?)([^\W\d]\w*)\2")
 _PHP_HEREDOC_RE = re.compile(r"<<<[ \t]*(['\"]?)([^\W\d]\w*)\1[ \t]*$")
 _LEADING_WORD_RE = re.compile(r"\s*([^\W\d]\w*)")
+# PHP のコードの開始と、コードの中で「?>」を探すときに読み飛ばすもの
+_PHP_OPEN_RE = re.compile(r"<\?(?!xml\b)(?:php\b|=)?", re.IGNORECASE)
+_PHP_TOKEN_RE = re.compile(
+    r"'[^'\\]*(?:\\.[^'\\]*)*(?:'|\\?\Z)|\"[^\"\\]*(?:\\.[^\"\\]*)*(?:\"|\\?\Z)"
+    r"|/\*.*?(?:\*/|\Z)|(?://|#(?!\[))(?:(?!\?>)[^\n])*|\?>", re.DOTALL)
+_NOT_NEWLINE_RE = re.compile(r"[^\n]")
 # 引用やリストの記号に続くフェンスも認識する
 _MD_FENCE_RE = re.compile(r"((?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*"
                           r"[ \t]*)(`{3,}|~{3,})(.*)$")
 _MD_QUOTE_RE = re.compile(r"[ \t]*>")
+# 段落が終わり、新しいブロックが始まる行(引用・リスト・見出し・表)
+_MD_BLOCK_RE = re.compile(r"[ \t]*(?:[>|]|[-*+][ \t]|\d{1,9}[.)][ \t]|#{1,6}(?:[ \t]|$))")
+_MD_HEADING_RE = re.compile(r" {0,3}#{1,6}[ \t]+(.*)")
+_MD_UNDERLINE_RE = re.compile(r" {0,3}(?:=+|-+)[ \t]*")
+_MD_ANCHOR_RE = re.compile(r"[<\\\"']*#")
+_MD_LINK_TEXT_RE = re.compile(r"\[([^\[\]]*)\]\([^()]*\)")
+_HTML_CODE_RE = re.compile(r"<(script|style)\b[^<>]*>(.*?)(?:</\1|\Z)", re.I | re.DOTALL)
 _MD_BACKTICKS_RE = re.compile(r"`+")
 # リンク先は <…> で囲めば空白を、囲まなければ対になった括弧を含んでよい
 _MD_LINK_RE = re.compile(r"\]\([ \t]*(<[^<>]*>|(?:[^()\s]|\([^()\s]*\)?)+)")
@@ -570,6 +604,8 @@ _RUBY_LITERAL_BEFORE_RE = re.compile(
     r"|(?<![\w$@:.])(?:if|elsif|unless|while|until|when|case|in|and|or|not|return"
     r"|then|else|do)\s+$"
     r"|(?<![\w$@:])([^\W\d]\w*[?!]?)\s+$")
+_QUOTE_CHAR_RE = re.compile(r"[\"'\\]")
+_RUBY_CHAR_BEFORE_RE = re.compile(r"\$$|(?:^|[^\w)\]}])\?$")
 # バックスラッシュで引用符をエスケープする SQL 方言の書き方('it\\'s' など)
 _SQL_ESCAPE_RE = re.compile(r"\\['\"]\w")
 
@@ -577,6 +613,9 @@ _SQL_ESCAPE_RE = re.compile(r"\\['\"]\w")
 _L10N_TAGS = {".xliff": "target", ".xlf": "target", ".resx": "value",
               ".stringsdict": "string"}
 _STRINGS_KEY_RE = re.compile(r"\s*(?:\"(?:[^\"\\]|\\.)*\"|[\w.\-]+)\s*=\s*")
+# .strings のコメントか文字列。値なら1つ目のグループに「=」が入る
+_STRINGS_ITEM_RE = re.compile(r"/\*.*?(?:\*/|\Z)|//[^\n]*"
+                              r"|(=\s*)?(\"[^\"\\]*(?:\\.[^\"\\]*)*(?:(\")|\\?\Z))", re.DOTALL)
 # YAML のフロー形式({…} […])の要素。順に、引用符で始まる要素とキーの「:」、
 # 区切り、空白、それ以外の要素(途中に引用符を含んでよい)
 _YAML_FLOW_RE = re.compile(r"(%s|'[^']*(?:'|$))(\s*:)?|([,\[\]{}])|\s+"
@@ -602,9 +641,18 @@ _PROPERTIES_KEY_RE = re.compile(r"[ \t\f]*(?:[^\\=: \t\f]|\\.)*"
 _FTL_KEY_RE = re.compile(r"-?[\w-]+\s*=\s*")
 _FTL_ATTR_RE = re.compile(r"\s*\.[\w-]+\s*=\s*")
 # 素のキーは最初の「:」までを一度に読む(空白の連続で計算量が2乗にならない形)
+# 後ろが空白でない「:」と、前が空白でない「#」はキーの一部
 _YAML_KEY_RE = re.compile(r"\s*(?:-\s+)*(?:(?:\"(?:[^\"\\]|\\.)*\"|'[^']*')\s*"
-                          r"|[^\s#:'\"][^:#]*):(?=\s|$)")
+                          r"|(?:[^\s#:'\"]|:(?=[^\s:]))[^:#]*"
+                          r"(?:(?::(?=\S)|(?<!\s)#)[^:#]*)*):(?=\s|$)")
+# ブロックスカラーの開始(行末の「|」や「>-」)と、その前にあるリストの記号
+_YAML_BLOCK_END_RE = re.compile(r"(?:^|\s)[|>][-+0-9]{0,2}(?:\s+#.*|\s*)$")
+_YAML_BLOCK_RE = re.compile(r"\s*(?:[&!]\S*\s+)*[|>][-+0-9]{0,2}(?:\s+#.*|\s*)")
+_YAML_DASHES_RE = re.compile(r"\s*(?:-\s+)*")
 
+# かな。中国語でも使う「・」を除き、半角カナを含む
+_KANA_RE = re.compile(r"[\u3041-\u309f\u30a1-\u30fa\u30fc-\u30ff\uff66-\uff9d]")
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 # 行の分割(改行文字を保持する)。\r\n / \n / \r だけを行の区切りとする
 _LINE_RE = re.compile(r"[^\r\n]*(?:\r\n|\n|\r)|[^\r\n]+")
 _RAW_LINE_RE = re.compile(_LINE_RE.pattern.encode("ascii"))
@@ -618,9 +666,26 @@ class BinaryFile(IOError):
     """NUL を含むなど、テキストではないと判定したファイル。"""
 
 
-def _quotes_unbalanced(line):
-    """行内の引用符の個数が奇数(=対応が崩れている)か。"""
-    return line.count("'") % 2 == 1 or line.count('"') % 2 == 1
+def _quotes_unbalanced(line, syntax=DEFAULT_SYNTAX):
+    """行頭から引用符の対応をたどると、閉じないまま行末に達するか。
+
+    個数の偶奇では判定しない。"can't" のように、正しく閉じた文字列の中に
+    アポストロフィがあるだけの行を、対応が崩れた行と誤認するため。
+    """
+    q = None
+    skip = -1
+    for m in _QUOTE_CHAR_RE.finditer(line):
+        i, c = m.start(), m.group()
+        if i == skip:
+            continue
+        if c == "\\":
+            if q and q not in syntax.raw_quotes:
+                skip = i + 1
+        elif q is None:
+            q = c
+        elif c == q:
+            q = None
+    return q is not None
 
 
 def _is_comment_start(line, i, marker, syntax=DEFAULT_SYNTAX):
@@ -686,14 +751,14 @@ def find_marker(line, marker, start, limit=None, unbalanced=None,
                 syntax=DEFAULT_SYNTAX):
     """marker の位置を返す。無ければ -1。
 
-    引用符を考慮した検索で見つからない場合、行内の引用符の個数が奇数
-    (例: 英文の it's のようなアポストロフィで文字列判定が崩れている行)
+    引用符を考慮した検索で見つからない場合、引用符が閉じないまま行末に達する行
+    (例: 文字列の外の it's のようなアポストロフィで判定が崩れている行)
     ならば単純検索にフォールバックし、コメント検出の取りこぼしを防ぐ。
     """
     j = _find_marker_quoted(line, marker, start, limit, syntax)
     if j == -1:
         if unbalanced is None:
-            unbalanced = _quotes_unbalanced(line)
+            unbalanced = _quotes_unbalanced(line, syntax)
         if unbalanced:
             j = _find_marker_plain(line, marker, start, limit, syntax)
     return j
@@ -825,8 +890,8 @@ def iter_comment_spans(bodies, lang, syntax=DEFAULT_SYNTAX):
                 pos = e
                 active = None
         cache = {}
-        unbalanced = _quotes_unbalanced(line)
         rules = _line_syntax(line, syntax)
+        unbalanced = _quotes_unbalanced(line, rules)
         while pos < n:
             bs, opened = _find_block_open(line, blocks, pos, cache, unbalanced,
                                           rules)
@@ -885,6 +950,12 @@ _Text = namedtuple("_Text", ["kind", "closer", "escape", "nest", "width",
                    defaults=(None, None, 1, True, False))
 
 
+def _is_ruby_char(line, i):
+    """line[i] の引用符が、Ruby の特殊変数($' など)か文字リテラル(?" など)か。"""
+    return line[i] in "\"'`" and _RUBY_CHAR_BEFORE_RE.search(
+        line[max(0, i - 2):i]) is not None
+
+
 def _ruby_literal_at(line, i):
     """line[i] で始まる Ruby の % 記法か正規表現を _Text で返す。なければ None。"""
     m = _RUBY_PERCENT_RE.match(line, i) if line[i] == "%" else None
@@ -897,7 +968,7 @@ def _ruby_literal_at(line, i):
         # 名前の後の「/」は、直後が空白なら除算
         if before.group(1) and line[i + 1:i + 2].isspace():
             return None
-        return _Text("f", "/", "\\", multiline=False, masked=True)
+        return _Text("f", "/", "\\", masked=True)
     kind, opener = m.groups()
     pair = "([{<".find(opener)
     return _Text("s" if kind and kind in "qwis" else "f",
@@ -909,6 +980,8 @@ def _string_at(line, i, delims, rule, syntax):
     """line[i] で始まる文字列を _Text で返す。文字列の開始でなければ None。"""
     if rule.ruby and line[i] in "%/":
         return _ruby_literal_at(line, i)
+    if rule.ruby and _is_ruby_char(line, i):
+        return None
     if line[i] not in "\"'" and line[i] not in rule.quotes:
         return None
     delim = next((d for d in delims if line.startswith(d, i)), line[i])
@@ -919,12 +992,14 @@ def _string_at(line, i, delims, rule, syntax):
     else:
         embeds = raw is None and delim[0] in rule.quotes
     escape = "\\"
-    if raw and "@" in raw.group():   # C# の @"…"。「""」が引用符を表す
+    verbatim = raw is not None and "@" in raw.group()
+    if verbatim:   # C# の @"…"。「""」が引用符を表し、行をまたげる
         delim, escape = '"', '""'
     elif raw or not delims.get(delim, delim not in syntax.raw_quotes):
         escape = None
     return _Text("f" if embeds else "s", delim, escape, None, len(delim),
-                 delim in delims, embeds and rule.prefix is not None)
+                 delim in delims or verbatim,
+                 verbatim or (embeds and rule.prefix is not None))
 
 
 def _interpolated_end(bodies, row, i, delims, rule, lang, syntax,
@@ -1030,6 +1105,20 @@ def _blank(chars, start, end, comments, row):
         chars[s:s + len(text)] = text
 
 
+def _continued_end(bodies, row, quote):
+    """行末の「\\」で row 行から続く文字列の終わりを (行, 桁) で返す。なければ None。"""
+    for k in range(row + 1, len(bodies)):
+        line = bodies[k]
+        i = 0
+        while i < len(line):
+            if line[i] == quote:
+                return k, i + 1
+            i += 2 if line[i] == "\\" else 1
+        if i == len(line):   # 「\\」で終わらない行
+            return None
+    return None
+
+
 def mask_multiline_strings(bodies, lang, delims, syntax=DEFAULT_SYNTAX,
                            regex_literals=False, interpolation=None):
     """複数行文字列と、式を埋め込んだ文字列を空白に置き換えた行を返す。
@@ -1067,6 +1156,17 @@ def mask_multiline_strings(bodies, lang, delims, syntax=DEFAULT_SYNTAX,
         dead = ""   # この行では文字列の開始とみなさない引用符
         while i < n or quote:
             if i >= n:
+                end = _continued_end(bodies, row, quote) if i > n else None
+                if end:
+                    _blank(chars, quote_pos, n, (), row)
+                    for k in range(row, end[0] + 1):
+                        body = list(bodies[k])
+                        _blank(body, quote_pos if k == row else 0,
+                               end[1] if k == end[0] else len(body), (), k)
+                        bodies[k] = "".join(body)
+                    i = n
+                    quote = None
+                    continue
                 # 行末まで閉じない引用符は文字列ではない(JSX の Don't など)。
                 # 以降の複数行文字列を見落とさないよう、その直後から判定し直す
                 dead += quote
@@ -1128,6 +1228,10 @@ def mask_multiline_strings(bodies, lang, delims, syntax=DEFAULT_SYNTAX,
                         _blank(chars, i, end, comments, row)
                         i = end
                         continue
+            if rule and rule.ruby and _is_ruby_char(line, i):
+                chars[i] = " "
+                i += 1
+                continue
             opener = next((d for d in delims if line.startswith(d, i)), None)
             if opener and (opener not in ignored or (row, i) < ignored[opener]):
                 for k in range(i, i + len(opener)):
@@ -1182,7 +1286,8 @@ def mask_shell(bodies):
 
     どちらも実行時のデータなので、中の # をコメントとして書き換えない。桁位置を
     保つため、引用符の中身は _FILL に置き換える。ヒアドキュメントの中身は空行に
-    する。"$( … )" の中はコマンドなので、引用符の外として扱う。
+    する。"$( … )" と "`…`" の中はコマンドなので、引用符の外として扱う。"${…}" の
+    中の引用符は、外側の終わりではなく内側の文字列とみなす。
 
     ファイルの終わりまで閉じない引用符は、複数行の文字列とみなさない。その行は
     元のまま残し(行単位の判定に任せる)、次の行から続ける。
@@ -1206,16 +1311,22 @@ def mask_shell(bodies):
         while i < n:
             c = line[i]
             kind = stack[-1][0] if stack else "("
-            if kind != "(":
+            if kind not in "(`":
                 width = 1
                 if c == "\\" and kind != "'":
                     width = 2
                 elif c == kind[-1]:
                     stack.pop()
-                elif (kind == '"' and line.startswith("$(", i)
-                      and not line.startswith("$((", i)):
+                elif kind not in ('"', "${}"):
+                    pass
+                elif line.startswith("$(", i) and not line.startswith("$((", i):
                     stack.append(["(", row, 1])
                     width = 2
+                elif line.startswith("${", i):
+                    stack.append(["${}", row, 0])
+                    width = 2
+                elif c in '"`':
+                    stack.append([c, row, 0])
                 for k in range(i, min(n, i + width)):
                     chars[k] = _FILL
                 i += width
@@ -1225,13 +1336,24 @@ def mask_shell(bodies):
                     chars[k] = _FILL
                 i += 2
                 continue
+            if c == "`" and kind == "`":
+                chars[i] = _FILL
+                stack.pop()
+                i += 1
+                continue
             if c in "\"'":
                 # $'…' の中では、'…' と違って「\\」がエスケープになる
                 ansi = c == "'" and i > 0 and chars[i - 1] == "$"
                 stack.append(["$'" if ansi else c, row, 0])
                 chars[i] = _FILL
             elif c == "#" and _is_comment_start(chars, i, "#", _SHELL_SYNTAX):
-                break
+                end = line.find("`", i) if kind == "`" else -1
+                if end == -1:
+                    break
+                for k in range(i, end):   # 「`」の手前で終わるコメント
+                    chars[k] = _FILL
+                i = end
+                continue
             elif line.startswith("<<<", i):
                 i += 3
                 continue
@@ -1317,16 +1439,84 @@ def mask_heredocs(bodies, lang, ext):
     return out
 
 
+def mask_php_html(bodies):
+    """PHP のタグの外にある HTML を空白に置き換えた行を返す。
+
+    タグが1つもないファイルは、全体を PHP のコードとみなす。文字列やブロック
+    コメントの中の「?>」では、コードは終わらない。
+    """
+    text = "\n".join(bodies)
+    m = _PHP_OPEN_RE.search(text)
+    if not m:
+        return bodies
+    parts = []
+    pos = 0
+    while m:
+        parts.append(_NOT_NEWLINE_RE.sub(" ", text[pos:m.end()]))
+        pos = m.end()
+        end = next((x for x in _PHP_TOKEN_RE.finditer(text, pos)
+                    if x.group() == "?>"), None)
+        if not end:
+            break
+        parts.append(text[pos:end.start()])
+        pos = end.start()
+        m = _PHP_OPEN_RE.search(text, pos)
+    rest = text[pos:]
+    parts.append(rest if m else _NOT_NEWLINE_RE.sub(" ", rest))
+    # 行コメントの後ろの HTML をコメントに含めないよう、末尾の空白は残さない
+    return [line.rstrip() if line != body else line
+            for line, body in zip("".join(parts).split("\n"), bodies)]
+
+
+def yaml_block_rows(bodies):
+    """YAML のブロックスカラー(「|」や「>」に続く文章)の行番号の集合を返す。"""
+    rows = set()
+    i = 0
+    while i < len(bodies):
+        b = bodies[i]
+        i += 1
+        if b.lstrip().startswith("#") or not _YAML_BLOCK_END_RE.search(b):
+            continue
+        dashes = _YAML_DASHES_RE.match(b)
+        m = _YAML_KEY_RE.match(b)
+        if not _YAML_BLOCK_RE.fullmatch(b, m.end() if m else dashes.end()):
+            continue
+        if m:
+            parent = dashes.end()
+        elif "-" in dashes.group():
+            parent = dashes.group().rindex("-")
+        else:
+            continue
+        indent = None   # 本文の字下げ。最初の空でない行で決まる
+        while i < len(bodies):
+            width = len(bodies[i]) - len(bodies[i].lstrip())
+            if bodies[i].strip():
+                if width <= parent or (indent is not None and width < indent):
+                    break
+                indent = width if indent is None else indent
+                rows.add(i)
+            i += 1
+    return rows
+
+
 def mask_strings(bodies, lang, ext):
     """コメント抽出の前に、行単位では読めない文字列を拡張子に応じて取り除く。"""
     syntax = SYNTAX.get(ext, DEFAULT_SYNTAX)
     if ext in SHELL_EXTS:
         return mask_shell(bodies)
+    if ext in (".yml", ".yaml"):
+        rows = yaml_block_rows(bodies)
+        return ["" if i in rows else b for i, b in enumerate(bodies)]
     if ext in (".rb", ".php"):
         bodies = mask_heredocs(bodies, lang, ext)
+    if ext == ".php":
+        bodies = mask_php_html(bodies)
+    if ext == ".rb" and "__END__" in bodies:   # 以降はデータ
+        end = bodies.index("__END__")
+        bodies = bodies[:end] + [""] * (len(bodies) - end)
     delims = MULTILINE_STRINGS.get(ext, {})
     interpolation = INTERPOLATIONS.get(ext)
-    if delims or interpolation:
+    if delims or interpolation or ext in CONTINUED_STRING_EXTS:
         return mask_multiline_strings(bodies, lang, delims, syntax,
                                       ext in REGEX_LITERAL_EXTS, interpolation)
     return bodies
@@ -1394,19 +1584,74 @@ def _md_fence_state(line, fence):
     return "code"
 
 
+def _md_slug(text):
+    """見出しの文字列から、自動で付くアンカー名(GitHub の規則)を求める。"""
+    text = _MD_LINK_TEXT_RE.sub(r"\1", text).strip().lower()
+    return re.sub(r"[^\w\- ]", "", text).replace(" ", "-")
+
+
+def _md_anchor_spans(bodies, headings, anchors, out):
+    """ページ内リンクと見出しが、--fix の後も一致するよう保護範囲を調整する。
+
+    headings は [(行index, 見出し)]、anchors は [(行index, (start, end), 直せるか)]。
+    リンク先は見出しと一緒に直す。片方しか直せないときは、どちらも直さない。
+    """
+    rows = {}
+    counts = {}
+    for i, text in headings:
+        slug = _md_slug(text)
+        n = counts.get(slug, 0)
+        counts[slug] = n + 1
+        rows.setdefault("%s-%d" % (slug, n) if n else slug, i)
+    links = {}
+    for i, (s, e), fixable in anchors:
+        target = bodies[i][s:e].strip("<>\\\"'")[1:]
+        name = urllib.parse.unquote(target).lower()
+        links.setdefault(name, []).append((i, s, e, fixable and name == target.lower()))
+    for name, found in links.items():
+        row = rows.get(name)
+        if row is not None and row not in out and all(x[3] for x in found):
+            continue
+        for i, s, e, _fixable in found:
+            out.setdefault(i, []).append((s, e))
+        if row is not None:
+            out.setdefault(row, []).append((0, len(bodies[row])))
+
+
 def protected_spans(bodies, ext):
     """--fix で書き換えない領域を {行index: [(start, end)]} で返す。
 
-    URL・リンク先・Markdown のコード・HTML の id や class・JSON のキーは、
-    書き換えるとリンクやプログラムの動作を壊すため、検出のみ行い修正しない。
+    URL・リンク先・Markdown のコード・HTML の id や class・CSS・スクリプト・JSON の
+    キーは、書き換えるとリンクやプログラムの動作を壊すため、検出のみ行い修正しない。
+    見出しへのページ内リンクだけは、見出しと一緒に直す。
     """
     is_md = ext in (".md", ".markdown")
     has_html = is_md or ext in (".html", ".htm")
     is_json = ext in (".json", ".arb")
+    url_re = _CSV_URL_RE if ext == ".csv" else _URL_RE
     out = {}
     fence = None
+    paragraph = []   # インラインコードは段落の中で行をまたげる
+    headings = []
+    anchors = []
+
+    def end_paragraph():
+        text, heads = _join_unit(bodies, paragraph)
+        for a, z in _md_inline_code_spans(text):
+            for i, s, e in _locate(paragraph, heads, a, z):
+                out.setdefault(i, []).append((s, e))
+        paragraph.clear()
+
+    def add_links(i, matches, ranges, fixable):
+        for m in matches:
+            s, e = m.span(1)
+            if is_md and _MD_ANCHOR_RE.match(m.group(1)):
+                anchors.append((i, (s, e), fixable))
+            else:
+                ranges.append((s, e))
+
     for i, b in enumerate(bodies):
-        ranges = [m.span() for m in _URL_RE.finditer(b)]
+        ranges = [m.span() for m in url_re.finditer(b)]
         if is_md:
             state = _md_fence_state(b, fence) if fence else "outside"
             if state == "outside":
@@ -1414,20 +1659,39 @@ def protected_spans(bodies, ext):
             elif state == "close":
                 fence = None
             if fence or state == "close":
-                ranges.append((0, len(b)))
-                out[i] = ranges
+                end_paragraph()
+                out[i] = ranges + [(0, len(b))]
                 continue
-            ranges += _md_inline_code_spans(b)
-            ranges += [x.span(1) for x in _MD_LINK_RE.finditer(b)]
+            heading = _MD_HEADING_RE.match(b)
+            if paragraph and _MD_UNDERLINE_RE.fullmatch(b):
+                headings.append((i - 1, bodies[i - 1]))
+                end_paragraph()
+            elif not b.strip() or _MD_BLOCK_RE.match(b):
+                end_paragraph()
+            if b.strip():
+                paragraph.append((i, 0, len(b)))
+            if heading:
+                headings.append((i, re.sub(r"[ \t]+#+[ \t]*$", "", heading.group(1))))
+                end_paragraph()
+            add_links(i, _MD_LINK_RE.finditer(b), ranges, True)
             m = _MD_REFDEF_RE.match(b)
-            if m:
-                ranges.append(m.span(1))
+            add_links(i, [m] if m else [], ranges, True)
         if has_html:
-            ranges += [x.span(1) for x in _HTML_ATTR_RE.finditer(b)]
+            add_links(i, _HTML_ATTR_RE.finditer(b), ranges, False)
         if is_json:
             ranges += _json_key_spans(b)
         if ranges:
-            out[i] = ranges
+            out.setdefault(i, []).extend(ranges)
+    end_paragraph()
+    if anchors:
+        _md_anchor_spans(bodies, headings, anchors, out)
+    if has_html and not is_md:
+        # CSS と JavaScript は、保護している id や class を参照する
+        unit = [(i, 0, len(b)) for i, b in enumerate(bodies)]
+        text, heads = _join_unit(bodies, unit)
+        for m in _HTML_CODE_RE.finditer(text):
+            for i, s, e in _locate(unit, heads, *m.span(2)):
+                out.setdefault(i, []).append((s, e))
     return out
 
 
@@ -1504,9 +1768,40 @@ def _brace_placeholders(text):
     return out
 
 
+def _join_unit(bodies, unit):
+    """範囲 [(行index, start, end)] を改行でつなぎ、(文字列, 各範囲の先頭) を返す。"""
+    text = "\n".join(bodies[i][s:e] for i, s, e in unit)
+    heads = []
+    total = 0
+    for _i, s, e in unit:
+        heads.append(total)
+        total += e - s + 1
+    return text, heads
+
+
+def _locate(unit, heads, start, end):
+    """_join_unit でつないだ文字列の範囲を、元の (行index, start, end) に戻す。"""
+    for k in range(max(bisect.bisect_right(heads, start) - 1, 0), len(unit)):
+        if heads[k] >= end:
+            break
+        i, s, e = unit[k]
+        left = max(start - heads[k], 0) + s
+        right = min(end - heads[k] + s, e)
+        if left < right:
+            yield i, left, right
+
+
 def _translation_units(bodies, spans_by_line, ext, flow_rows):
     """訳文1つごとに、その範囲 [(行index, start, end)] を列挙する。"""
-    if ext in (".json", ".arb", ".strings"):
+    if ext == ".strings":   # 値は行をまたげる
+        unit = [(i, 0, len(b)) for i, b in enumerate(bodies)]
+        text, heads = _join_unit(bodies, unit)
+        for m in _STRINGS_ITEM_RE.finditer(text):
+            if m.group(2):
+                end = m.end(2) - (1 if m.group(3) else 0)
+                yield list(_locate(unit, heads, m.start(2) + 1, end))
+        return
+    if ext in (".json", ".arb"):
         flow_rows = range(len(bodies))
     unit = []
     for i, b in enumerate(bodies):
@@ -1540,7 +1835,7 @@ def placeholder_spans(bodies, spans_by_line, ext, flow_rows=()):
     """
     out = {}
     for unit in _translation_units(bodies, spans_by_line, ext, flow_rows):
-        text = "\n".join(bodies[i][s:e] for i, s, e in unit)
+        text, heads = _join_unit(bodies, unit)
         ranges = [m.span(1) for m in _HTML_ATTR_RE.finditer(text)]
         if ext == ".ftl":
             ranges += [m.span() for m in _FTL_PLACEHOLDER_RE.finditer(text)]
@@ -1551,21 +1846,9 @@ def placeholder_spans(bodies, spans_by_line, ext, flow_rows=()):
             ranges += [m.span() for m in _XLIFF_TAG_RE.finditer(text)]
         if not ranges:
             continue
-        # 連結した text の位置を、元の行の位置に戻す
-        heads = []
-        total = 0
-        for i, s, e in unit:
-            heads.append(total)
-            total += e - s + 1
         for a, z in ranges:
-            for k in range(bisect.bisect_right(heads, a) - 1, len(unit)):
-                if heads[k] >= z:
-                    break
-                i, s, e = unit[k]
-                left = max(a - heads[k], 0) + s
-                right = min(z - heads[k] + s, e)
-                if left < right:
-                    out.setdefault(i, []).append((left, right))
+            for i, left, right in _locate(unit, heads, a, z):
+                out.setdefault(i, []).append((left, right))
     return out
 
 
@@ -1604,6 +1887,58 @@ def _xml_value_spans(bodies, tag):
                 in_tag = True
                 break
     return spans
+
+
+def declared_chinese_rows(bodies, ext):
+    """ファイル自身が中国語と宣言している部分の行番号の集合を返す。
+
+    YAML の「zh-CN:」の下と、XLIFF の target-language が zh の <file> は、同じ
+    ファイルに日本語の部分があっても、その範囲だけを対象外にする。
+    """
+    text = "\n".join(bodies)
+    if ext in (".po", ".pot", ".arb"):
+        found = (_ARB_ZH_RE if ext == ".arb" else _PO_ZH_RE).search(text)
+        return set(range(len(bodies))) if found else set()
+    rows = set()
+    if ext in (".yml", ".yaml"):
+        inside = False
+        for i, b in enumerate(bodies):
+            if b.strip() and not b[0].isspace() and not b.startswith(("#", "- ")):
+                inside = _YAML_ZH_RE.match(b) is not None
+            if inside:
+                rows.add(i)
+    elif ext in (".xliff", ".xlf"):
+        row = pos = 0
+        inherited = inside = False
+        for m in _XLIFF_LANG_RE.finditer(text):
+            here = row + text.count("\n", pos, m.start())
+            if inside:
+                rows.update(range(row, here))
+            row, pos = here, m.start()
+            zh = m.group(1) and re.match(_ZH_TAG + "$", m.group(1), re.I)
+            if m.group().lower().startswith("<xliff"):
+                inherited = bool(zh)
+            inside = bool(zh) if m.group(1) else inherited
+        if inside:
+            rows.update(range(row, len(bodies)))
+    return rows
+
+
+def _strings_continued(bodies):
+    """.strings の値が前の行から続く行を {行index: 続きが終わる桁} で返す。"""
+    out = {}
+    text = "\n".join(bodies)
+    row = pos = 0
+    for m in _STRINGS_ITEM_RE.finditer(text):
+        if not m.group(1) or not m.group(3) or "\n" not in m.group(2):
+            continue
+        row += text.count("\n", pos, m.start(2))
+        pos = m.start(2)
+        last = row + m.group(2).count("\n")
+        for i in range(row + 1, last):
+            out[i] = len(bodies[i])
+        out[last] = len(m.group(2)) - m.group(2).rindex("\n") - 1
+    return out
 
 
 def _strings_value_spans(line):
@@ -1654,6 +1989,8 @@ def locale_value_spans(bodies, ext, flow_rows=None):
     active = False   # .po の msgstr 継続行 / .properties の継続行
     in_key = False   # .properties のキーの途中で行が続いている
     depth = 0        # YAML のフロー形式の括弧の深さ
+    blocks = yaml_block_rows(bodies) if ext in (".yml", ".yaml") else ()
+    continued = _strings_continued(bodies) if ext == ".strings" else {}
     for i, b in enumerate(bodies):
         st = b.lstrip()
         indent = len(b) - len(st)
@@ -1680,6 +2017,12 @@ def locale_value_spans(bodies, ext, flow_rows=None):
             # 行末の「\\」が偶数個なら、値の一部であり継続行ではない
             slashes = len(b) - len(b.rstrip("\\"))
             active = (active or st[0] not in "#!") and slashes % 2 == 1
+        elif i in continued:
+            keys = [x.span() for x in _STRINGS_TOKEN_RE.finditer(b, continued[i])
+                    if x.group(1)]
+            spans[i] = subtract_ranges([(0, len(b))], keys)
+        elif i in blocks:
+            add(i, indent)
         elif ext in (".strings", ".arb"):
             values = (_strings_value_spans(b) if ext == ".strings" else
                       subtract_ranges([(0, len(b))], _json_key_spans(b)))
@@ -1803,6 +2146,30 @@ def _has_ignored(src, ignore):
     return any(ch in ignore for ch in src)
 
 
+def _word_positions(text, word, right):
+    """誤字 word の位置を列挙する。すでに正字 right の一部である箇所は除く。
+
+    「ユーザ→ユーザー」の辞書で、正しい「ユーザー」を「ユーザーー」にしないため。
+    """
+    offsets = [k for k in range(len(right)) if right.startswith(word, k)]
+    i = text.find(word)
+    while i != -1:
+        if any(i >= k and text.startswith(right, i - k) for k in offsets):
+            i = text.find(word, i + 1)
+        else:
+            yield i
+            i = text.find(word, i + len(word))
+
+
+def _replace_word(text, word, right):
+    parts = []
+    pos = 0
+    for i in _word_positions(text, word, right):
+        parts += (text[pos:i], right)
+        pos = i + len(word)
+    return "".join(parts) + text[pos:]
+
+
 def fix_region(text, args):
     """確実な修正を適用する(文字マップ/句読点/重複記号/誤字辞書/全角半角)。"""
     t = text
@@ -1811,7 +2178,7 @@ def fix_region(text, args):
         # --no-typos では語の検出を行わないため、無報告の書き換えもしない
         for w in sorted(TYPO_WORDS, key=len, reverse=True):
             if not _has_ignored(w, ignore):
-                t = t.replace(w, TYPO_WORDS[w])
+                t = _replace_word(t, w, TYPO_WORDS[w])
     res = []
     for ch in t:
         if ch in ignore:
@@ -1868,13 +2235,7 @@ def scan_words(text):
     """誤字辞書に一致する語の [(位置, 種別, 語, 候補)] を返す。"""
     out = []
     for w, r in TYPO_WORDS.items():
-        start = 0
-        while True:
-            i = text.find(w, start)
-            if i == -1:
-                break
-            out.append((i, "word", w, r))
-            start = i + len(w)
+        out += [(i, "word", w, r) for i in _word_positions(text, w, r)]
     out.sort()
     return out
 
@@ -1934,6 +2295,26 @@ def context_of(line, col0, width=26):
     if e < len(line):
         frag = frag + "…"
     return frag.replace("\t", " ")
+
+
+def bom_encoding(raw):
+    """UTF-16/32 の BOM があれば (バイト順付きコーデック, BOM) を返す。"""
+    # UTF-32LE の BOM は UTF-16LE の BOM で始まるため、先に調べる
+    for codec, bom in (("utf-32-le", codecs.BOM_UTF32_LE),
+                       ("utf-32-be", codecs.BOM_UTF32_BE),
+                       ("utf-16-le", codecs.BOM_UTF16_LE),
+                       ("utf-16-be", codecs.BOM_UTF16_BE)):
+        if raw.startswith(bom):
+            return codec, bom
+    return None
+
+
+def _is_utf8_text(raw):
+    """NUL を含まない UTF-8 か。英数字や改行のある UTF-16/32 は NUL を含む。"""
+    try:
+        return "\x00" not in raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
 
 
 def wide_encoding(raw, encoding):
@@ -2026,8 +2407,15 @@ class FileScanner(object):
         limit = self.args.max_size * 1024 * 1024   # 0 は上限なし
         with open(path, "rb") as f:
             raw = f.read(limit + 1) if limit else f.read()
-        wide = (None if raw.startswith(codecs.BOM_UTF8)
-                else wide_encoding(raw, self.args.encoding))
+        # BOM は --encoding より優先する。.strings の UTF-16 と UTF-8 が混在しても
+        # 走査でき、--encoding utf-16 で UTF-8 のファイルを壊さない
+        wide = bom_encoding(raw)
+        if not wide and not raw.startswith(codecs.BOM_UTF8):
+            wide = wide_encoding(raw, self.args.encoding)
+        utf8 = (wide is not None and not wide[1]
+                and not (limit and len(raw) > limit) and _is_utf8_text(raw))
+        if utf8:
+            wide = None
         # --all が拾った大きなバイナリをサイズ超過のエラーにしないよう、先に判定する
         if not wide and b"\x00" in raw:
             raise BinaryFile("バイナリファイルの可能性")
@@ -2043,6 +2431,8 @@ class FileScanner(object):
             return text, wide
         if raw.startswith(codecs.BOM_UTF8):
             enc = "utf-8-sig"
+        elif utf8:
+            enc = "utf-8"
         elif codecs.lookup(self.args.encoding).name == "utf-8-sig":
             enc = "utf-8"   # BOM の無いファイルに BOM を付け足さない
         else:
@@ -2073,19 +2463,23 @@ class FileScanner(object):
             return
         if ZH_NAME_RE.search(os.path.basename(path)):
             raise SkipFile("ファイル名が中国語(zh/cn)を示すため除外")
-        if self.args.l10n:
-            parent = os.path.dirname(path)
-            named = os.path.normpath(parent).split(os.sep)
-            actual = os.path.abspath(parent).split(os.sep)
-            if (any(ZH_DIR_RE.search(p) for p in named[-3:])
-                    or any(ZH_LOCALE_RE.fullmatch(p) for p in actual[-3:])):
-                raise SkipFile("ディレクトリ名が中国語ロケール(zh)を示すため除外")
+        parent = os.path.dirname(path)
+        named = os.path.normpath(parent).split(os.sep)
+        actual = os.path.abspath(parent)
+        # ホームディレクトリより上は、「zh」という利用者名などと紛れるため見ない
+        home = os.path.join(os.path.expanduser("~"), "")
+        if (actual + os.sep).startswith(home):
+            actual = actual[len(home):]
+        if (any(ZH_LOCALE_RE.fullmatch(p) for p in actual.split(os.sep)[-3:])
+                or (self.args.l10n
+                    and any(ZH_DIR_RE.search(p) for p in named[-3:]))):
+            raise SkipFile("ディレクトリ名が中国語ロケール(zh)を示すため除外")
 
     def _check_chinese_text(self, text, kind):
         """かなを含まず中国語系の字が多い文書を対象外にする。"""
         if self.args.no_skip_zh or kind not in ("doc", "locale"):
             return
-        if any("\u3041" <= ch <= "\u30ff" for ch in text):
+        if _KANA_RE.search(text):
             return
         # 「机」や「澤」のように日本語でも使う字は、報告する文脈のときだけ数える。
         # 漢字だけの日本語の表(CSV や名簿)を中国語文書と誤認しないため
@@ -2101,19 +2495,25 @@ class FileScanner(object):
         """戻り値: (findings, original_lines, fixed_lines, write_encoding)"""
         self._check_chinese_path(path)
         text, enc = self.read(path)
-        self._check_chinese_text(text, kind)
         # str.splitlines は改ページ(\x0c)や U+2028 でも分割し、エディタや Git と
         # 行番号がずれるため、改行文字だけで分ける
         lines = _LINE_RE.findall(text)
         bodies = [ln.rstrip("\r\n") for ln in lines]
         ext = os.path.splitext(path)[1].lower()
         protected = protected_spans(bodies, ext)
+        self._check_chinese_text(text, kind)
         ignore = self.args.ignore_chars
         # コメント領域はファイル全体を通じて一度に計算(ブロック継続のため)
         spans_by_line = {}
         flow_rows = set()
         if kind == "locale":
             spans_by_line = locale_value_spans(bodies, ext, flow_rows)
+            zh_rows = (set() if self.args.no_skip_zh
+                       else declared_chinese_rows(bodies, ext))
+            if zh_rows and spans_by_line and zh_rows.issuperset(spans_by_line):
+                raise SkipFile("ファイルが中国語(zh)と宣言しているため除外")
+            spans_by_line = {i: v for i, v in spans_by_line.items()
+                             if i not in zh_rows}
         elif kind == "doc":
             for i, b in enumerate(bodies):
                 spans_by_line[i] = [(0, len(b))] if b else []
@@ -2199,17 +2599,22 @@ KIND_LABEL = {
 }
 
 
+def _printable(text):
+    """端末の表示を操作されないよう、制御文字を \\x1b のような表記にする。"""
+    return _CONTROL_RE.sub(lambda m: "\\x%02x" % ord(m.group()), text)
+
+
 def print_report(results):
     total = sum(len(r.findings) for r in results)
     shown = 0
     truncated = False
     for r in results:
         if r.err:
-            print("スキップ: %s (%s)" % (r.path, r.err))
+            print("スキップ: %s (%s)" % (_printable(r.path), _printable(r.err)))
             continue
         if not r.findings or truncated:
             continue
-        print("=== %s (%d件)" % (r.path, len(r.findings)))
+        print("=== %s (%d件)" % (_printable(r.path), len(r.findings)))
         for f in r.findings:
             if shown >= 400:
                 print("  … (表示は400件で打ち切り。--json を利用してください)")
@@ -2223,7 +2628,8 @@ def print_report(results):
             else:
                 sug = f.dst
             print("  %5d:%-4d %-8s %s → %s   「%s」" % (
-                f.line_no, f.col, KIND_LABEL[f.kind], f.src, sug, f.context))
+                f.line_no, f.col, KIND_LABEL[f.kind], _printable(f.src),
+                _printable(sug), _printable(f.context)))
             shown += 1
     print("-" * 60)
     print("合計: %d件" % total)
@@ -2286,17 +2692,29 @@ def _unlink_quietly(path):
         pass
 
 
-def apply_fix(path, fixed_lines, do_backup, encoding, stream=None):
+def _decode_like(raw, encoding):
+    """raw を、FileScanner.read が返したエンコーディングで読む。"""
+    if isinstance(encoding, tuple):
+        codec, bom = encoding
+        return raw[len(bom):].decode(codec) if raw.startswith(bom) else None
+    return raw.decode(encoding)
+
+
+def apply_fix(path, old_lines, fixed_lines, do_backup, encoding, stream=None):
     """ファイルを修正後の内容で書き戻す。エンコーディング(BOM 含む)を保持する。
 
     書き込みは同一ディレクトリの一時ファイル経由で行い、書き込み失敗時
     にファイルが空になったり断片化しないようにする。シンボリックリンクが
-    直接指定された場合は、実体ファイルを書き換える。
+    直接指定された場合は、実体ファイルを書き換える。走査の後に内容が変わって
+    いたら、その変更を失わないよう書き込まずにエラーにする。
     """
     stream = stream or sys.stdout
     # バックアップや一時ファイルを作る前に符号化し、失敗時は何も変更しない
     with open(path, "rb") as f:
-        data = encode_like("".join(fixed_lines), encoding, f.read())
+        raw = f.read()
+    if _decode_like(raw, encoding) != "".join(old_lines):
+        raise OSError("走査の後に内容が変更されました。もう一度実行してください")
+    data = encode_like("".join(fixed_lines), encoding, raw)
     bak = _create_backup(path) if do_backup else None
     tmp = None
     try:
@@ -2321,6 +2739,10 @@ def _git_env():
     """親プロセスの GIT_DIR などに影響されない環境変数を返す(Git フック内の実行対策)。"""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env["GIT_OPTIONAL_LOCKS"] = "0"
+    # 部分クローンの設定があると、欠けた .gitignore をリモートから取得しようとし、
+    # リポジトリの設定にあるコマンドを実行しうる。取得も通信も禁止する
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    env["GIT_ALLOW_PROTOCOL"] = ""
     return env
 
 
@@ -2362,7 +2784,8 @@ def _run_git(directory, *args):
     """directory で Git を実行し、標準出力のバイト列を返す。失敗したら None。
 
     走査対象のリポジトリは信頼できるとは限らない。core.fsmonitor はリポジトリの
-    設定から任意のコマンドを実行できるため、必ず無効化して呼び出す。
+    設定から任意のコマンドを実行できるため、必ず無効化して呼び出す。リモートからの
+    取得も同じ理由で _git_env が禁止する。
     """
     git = _find_git()
     if git is None:
@@ -2411,6 +2834,20 @@ def _is_walkable_file(path):
         return True   # 読み取り時にエラーとして報告する
 
 
+def _split_excludes(values):
+    """--exclude の値を (ディレクトリ名の集合, パスの一覧) に分ける。"""
+    names, rel_paths = set(), []
+    for value in values or ():
+        if os.altsep:
+            value = value.replace(os.altsep, os.sep)
+        value = value.rstrip(os.sep)
+        if os.sep in value:
+            rel_paths.append(value)
+        elif value:
+            names.add(value)
+    return names, rel_paths
+
+
 def iter_files(paths, extra_excludes, missing, tool_path=None,
                use_gitignore=True, unreadable=None):
     """走査対象ファイルを列挙する。存在しないパスは missing に追記する。
@@ -2426,7 +2863,8 @@ def iter_files(paths, extra_excludes, missing, tool_path=None,
         if unreadable is not None:
             unreadable.append(ex.filename)
 
-    excludes = set(DEFAULT_EXCLUDES) | set(extra_excludes or [])
+    names, exclude_paths = _split_excludes(extra_excludes)
+    excludes = set(DEFAULT_EXCLUDES) | names
     tool = os.path.realpath(tool_path or __file__)
     for p in paths:
         if os.path.isfile(p):
@@ -2440,6 +2878,9 @@ def iter_files(paths, extra_excludes, missing, tool_path=None,
         if ignored and _is_entirely_ignored(p):
             # 「gen/*」のように中身が無視対象でも、直接指定されたら走査する
             ignored = set()
+        # 「docs/api」のようなパスは、カレントか走査対象のディレクトリから数える
+        excluded = {_path_key(os.path.join(base, x))
+                    for x in exclude_paths for base in ("", p)}
         for root, dirs, files in os.walk(p, onerror=on_error):
             # 入れ子のリポジトリ(サブモジュールなど)には、その .gitignore も適用する
             if use_gitignore and root != p \
@@ -2447,6 +2888,7 @@ def iter_files(paths, extra_excludes, missing, tool_path=None,
                 ignored |= git_ignored_paths(root)
             dirs[:] = sorted(
                 d for d in dirs if d not in excludes
+                and not (excluded and _path_key(os.path.join(root, d)) in excluded)
                 and not (ignored and _path_key(os.path.join(root, d)) in ignored))
             for name in sorted(files):
                 full = os.path.join(root, name)
@@ -2539,6 +2981,24 @@ def _selftest_gitignore():
             git("config", "core.fsmonitor", hook)
             git_ignored_paths(d)
             check("core.fsmonitor を実行しない", os.path.exists(marker), False)
+            # 欠けた .gitignore をリモートから取得するときのコマンドも実行しない
+            lazy = os.path.join(d, "lazy")
+            write("lazy/sub/.gitignore", "x\n")
+            write("lazy/sub/a.md")
+            git("init", "-q", cwd=lazy)
+            git("add", "sub/.gitignore", cwd=lazy)
+            git("update-index", "--skip-worktree", "sub/.gitignore", cwd=lazy)
+            os.unlink(os.path.join(lazy, "sub", ".gitignore"))
+            shutil.rmtree(os.path.join(lazy, ".git", "objects"))
+            os.makedirs(os.path.join(lazy, ".git", "objects"))
+            for key, value in (("core.repositoryformatversion", "1"),
+                               ("extensions.partialClone", "origin"),
+                               ("remote.origin.promisor", "true"),
+                               ("protocol.ext.allow", "always"),
+                               ("remote.origin.url", "ext::%s" % hook)):
+                git("config", key, value, cwd=lazy)
+            git_ignored_paths(lazy)
+            check("遅延取得のコマンドを実行しない", os.path.exists(marker), False)
     return ok
 
 
@@ -3340,6 +3800,125 @@ def selftest():
         mask_multiline_strings(["=/[" * 20000], EXT_LANG[".js"], {"`": True},
                                regex_literals=True)
 
+        # --- 文字列の中身をコメントとして書き換えない ---
+        for name, text in (
+                ("w1.cs", 'a = @"C:\\" + "// 关";\nb = @"\n /* 关 */\n // 关 ""\n";\n'),
+                ("w2.php", "<?php\n$a = '\n #1 关\n';\n$b = \"\n# 关 {$c[\"d\"]}\n\";\n"
+                           "?>\n<h1>C# 关</h1> Don't\n<?php $d = '?>'; // か ?> 关\n"),
+                ("w3.rb", "a = '\n# 关\n'\nb = \"\n# 关\n\"\nc = /\n ['#关]\n/x\n"
+                          "__END__\n# 关\n"),
+                ("w4.py", "a = r'\"b\\\nc\"', \"\"\"\n# 关\n\"\"\"\nb = \"can't #1 关\"\n"),
+                ("w5.c", 'char *a = "b\\\n // 关\\\n";\n'),
+                ("w6.sh", "echo \"${A:-\"b # 关\"}\" \"`date \"+%Y # 关\"`\"\n"),
+                ("w7.ini", "lang = C#关\n"),
+                ("w8.yml", "a: |\n  # 关\n\n  b\n- c: >-  # か\n    # 关\n")):
+            unchanged("文字列の中身 " + name, name, text)
+        for name, text in (
+                ("x1.cs", 'a = @"C:\\"; // 关\n'),
+                ("x2.php", "<?php // 关\n$a = '<?xml ?>'; // 关\n?>\n<p>Don't\n<?php # 关\n"),
+                ("x3.rb", "a = $' # 关\nb = ?\" # 关\nc = d / e # 关\n"),
+                ("x4.py", "a = 'b\\\nc' # 关\nb = \"can't\" # 关\n"),
+                ("x5.sh", "a=\"${b:-\"c\"}\" # 关\nd=\"`e \"f\"`\" # 关\n"),
+                ("x6.ini", "a = b # 关\n#关\n"),
+                ("x7.yml", "a: |\n  b\n# 关\nc: d # 关\n")):
+            check("文字列の後のコメント " + name, run(name, text, "--fix")[1],
+                  text.replace("关", "関"))
+
+        # --- 中国語と分かるファイルは書き換えない ---
+        for sub in ("zh-CN", os.path.join("zh", "guide")):
+            os.makedirs(os.path.join(d, sub))
+            unchanged("中国語のディレクトリ", os.path.join(sub, "a.json"), '{"a": "关"}\n')
+            shutil.rmtree(os.path.join(d, sub.split(os.sep)[0]))
+        for name, text in (
+                ("y1.po", 'msgid ""\nmsgstr ""\n"Language: zh_CN\\n"\n\nmsgid "か"\nmsgstr "关"\n'),
+                ("y2.arb", '{"@@locale": "zh", "a": "关か"}\n'),
+                ("y3.xliff", '<file target-language="zh-Hans">\n<source>か</source>'
+                             "<target>关</target></file>\n")):
+            unchanged("中国語の宣言 " + name, name, text, "--l10n")
+        check("YAML の中国語の部分", run(
+            "y4.yml", "ja:\n  a: 关\nzh-CN:\n  a: 关\nja2:\n  a: 关\n", "--l10n", "--fix")[1],
+            "ja:\n  a: 関\nzh-CN:\n  a: 关\nja2:\n  a: 関\n")
+        zh = "关门时间说明请问开东车"
+        check("中点のある中国語文書", run("y5.txt", "约翰・史密斯" + zh + "\n")[0], 0)
+        check("半角カナの表", run("y6.csv", "ﾔﾏﾀﾞ," + zh + "\n")[0], 1)
+        check("钟は報告のみ", run("y7.md", "钟さん\n", "--fix")[1], "钟さん\n")
+
+        # --- 翻訳ファイルのキーと複数行の値 ---
+        for name, text, expected in (
+                ("z1.yml", "e::关: 关\nC#关: 关\n:关: 关\na: |\n  关: 关\n",
+                 "e::关: 関\nC#关: 関\n:关: 関\na: |\n  関: 関\n"),
+                ("z2.strings", '/* " */ "a" = "か\n关{关} = 关"; "关" = "关";\n"关" = "关";\n',
+                 '/* " */ "a" = "か\n関{关} = 関"; "关" = "関";\n"关" = "関";\n')):
+            check("--l10n のキーと値 " + name, run(name, text, "--l10n", "--fix")[1], expected)
+
+        # --- Markdown / HTML / URL ---
+        for name, text, expected in (
+                ("u1.md", "か `a\nb` と `关` 关\n- `c\n- 关 `关`\n",
+                 "か `a\nb` と `关` 関\n- `c\n- 関 `关`\n"),
+                ("u2.md", "[关 の](#关-の) [x](#ない关)\n\n## 关 の\n",
+                 "[関 の](#関-の) [x](#ない关)\n\n## 関 の\n"),
+                ("u3.md", "[か](#%E5%85%B3)\n\n# 关\n关\n", "[か](#%E5%85%B3)\n\n# 关\n関\n"),
+                ("u4.html", '<style>\n.关{}\n</style><p class="关">关</p><script>f("关")</script>关\n',
+                 '<style>\n.关{}\n</style><p class="关">関</p><script>f("关")</script>関\n'),
+                ("u5.md", "（https://a.jp/关）关、https://a.jpを关\n| https://a.jp|关|\n",
+                 "（https://a.jp/关）関、https://a.jpを関\n| https://a.jp|関|\n"),
+                ("u6.csv", "か,https://a.jp/关,关\n", "か,https://a.jp/关,関\n")):
+            check("保護範囲 " + name, run(name, text, "--fix")[1], expected)
+
+        # 誤字が正字の一部でも、正しい語を書き換えない
+        with open(words, "w", encoding="utf-8") as h:
+            h.write('{"ユーザ": "ユーザー"}')
+        for _ in range(2):
+            check("正字の一部の誤字", run("u7.md", "ユーザーとユーザ\n", "--words", words,
+                                          "--fix", "--fix-words")[1], "ユーザーとユーザー\n")
+        TYPO_WORDS.pop("ユーザ", None)
+        os.unlink(words)
+
+        # UTF-16 は BOM で判定し、--encoding utf-16 でも UTF-8 のファイルを壊さない
+        data = codecs.BOM_UTF16_LE + "关の\n".encode("utf-16-le")
+        check("BOM による UTF-16 の判定", run_bytes("u8.md", data, "--fix"),
+              (1, codecs.BOM_UTF16_LE + "関の\n".encode("utf-16-le")))
+        data = b"let  isQuery = 1\n\n"
+        check("--encoding utf-16 と UTF-8", run_bytes(
+            "u9.txt", data, "--encoding", "utf-16", "--fix"), (0, data))
+
+        # 走査の後に保存された変更を、上書きして失わない
+        p = os.path.join(d, "edited.md")
+        with open(p, "w", encoding="utf-8") as h:
+            h.write("关\n追記\n")
+        try:
+            apply_fix(p, ["关\n"], ["関\n"], True, "utf-8")
+            check("走査後の変更", "書き込んだ", "エラー")
+        except OSError:
+            pass
+        with open(p, encoding="utf-8") as h:
+            check("走査後の変更の保持", (h.read(), os.path.exists(p + BACKUP_SUFFIX)),
+                  ("关\n追記\n", False))
+        os.unlink(p)
+
+        # --exclude は末尾の区切りやパスも受け付ける
+        tree = os.path.join(d, "ex")
+        for sub in ("docs/api", "src/api"):
+            os.makedirs(os.path.join(tree, sub))
+            with open(os.path.join(tree, sub, "a.md"), "w", encoding="utf-8") as h:
+                h.write("关\n")
+        for value, expected in (("docs/", ["src/api/a.md"]), ("./docs", ["src/api/a.md"]),
+                                ("docs/api", ["src/api/a.md"]), ("api", [])):
+            check("--exclude " + value,
+                  [os.path.relpath(x, tree).replace(os.sep, "/")
+                   for x in iter_files([tree], [value], [])], expected)
+        shutil.rmtree(tree)
+
+        # 制御文字を端末にそのまま出さない
+        p = os.path.join(d, "esc.md")
+        with open(p, "w", encoding="utf-8") as h:
+            h.write("\x1b[2K关\n")
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            main([p])
+        check("制御文字の表示", ("\x1b" in buf.getvalue(), "\\x1b[2K" in buf.getvalue()),
+              (False, True))
+        os.unlink(p)
+
         # 書き込めないファイルがあっても、残りのファイルは修正する
         if os.name == "posix" and os.geteuid() != 0:
             ro = os.path.join(d, "ro")
@@ -3441,7 +4020,7 @@ def main(argv=None):
     ap.add_argument("--ext", nargs="*", default=[],
                     help="追加で走査する拡張子 (例: --ext .tex .org)")
     ap.add_argument("--exclude", nargs="*", default=[],
-                    help="除外するディレクトリ名を追加")
+                    help="除外するディレクトリの名前かパスを追加")
     ap.add_argument("--encoding", default="utf-8", help="入力エンコーディング"
                     "(書き戻しにも同じものを使う)")
     ap.add_argument("--l10n", action="store_true",
@@ -3581,7 +4160,7 @@ def main(argv=None):
         if args.fix:
             # 1ファイルの失敗で残りの修正を止めない
             try:
-                apply_fix(r.path, r.new, args.backup, r.enc, stream)
+                apply_fix(r.path, r.old, r.new, args.backup, r.enc, stream)
             except (OSError, UnicodeError) as ex:
                 print("エラー: 修正を書き込めません: %s (%s)" % (r.path, ex),
                       file=sys.stderr)
