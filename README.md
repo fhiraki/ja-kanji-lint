@@ -43,7 +43,7 @@ Add `--l10n` to scan translation files. It reads values and leaves keys alone.
 python3 ja_kanji_lint.py locales/ja --l10n
 ```
 
-Supported formats are `.po`, `.pot`, `.strings`, `.stringsdict`, `.xliff`, `.xlf`, `.properties`, `.arb`, `.resx`, `.ftl`, `.yml`, and `.yaml`. JSON is always scanned, and `--fix` does not change its keys. Files that declare a Chinese translation are skipped: `target-language` in XLIFF, `Language` in `.po`, and `@@locale` in ARB. So is the part of a YAML file under a key such as `zh-CN:`.
+Supported formats are `.po`, `.pot`, `.strings`, `.stringsdict`, `.xliff`, `.xlf`, `.properties`, `.arb`, `.resx`, `.ftl`, `.yml`, and `.yaml`. JSON is always scanned, and `--fix` does not change its keys. Files that declare a Chinese translation are skipped: `target-language` in XLIFF, `Language` in `.po`, and `@@locale` in ARB. So are the parts of a file that are declared as Chinese: the values under a key such as `zh` or `zh-CN` in YAML, and `<target xml:lang="zh-CN">` in XLIFF.
 
 If you do not read Japanese, have a Japanese speaker confirm `ambiguous` findings. Many of them are correct Japanese.
 
@@ -89,7 +89,7 @@ A common tip is to save a file as Shift-JIS and treat garbled characters as non-
 | `--include-strings` | Scan whole code lines, including string literals |
 | `--all` | Treat other text files as documents (binary files, files that cannot be decoded, and backups are skipped) |
 | `--ext .tex .org` | Scan more extensions as documents |
-| `--exclude dir1 dir2` | Exclude more directories, by name (`docs`) or by path (`docs/api`, relative to the current or the scanned directory) |
+| `--exclude docs a.md` | Exclude more directories or files, by name (`docs`) or by path (`docs/api`, relative to the current or the scanned directory). Wildcards are not supported, and a value that matches nothing prints a warning |
 | `--no-gitignore` | Also scan files ignored by Git |
 | `--no-skip-zh` | Turn off the automatic skip for Chinese documents |
 | `--words typos.json` | Load more word typos from JSON |
@@ -104,11 +104,12 @@ Exit codes are `0` for no findings, `1` for findings, and `2` for errors such as
 ### What gets scanned
 
 - **Documents** (`.md`, `.txt`, `.html`, `.json`, `.csv`, and others): the whole file.
-- **Source code** (`.py`, `.ts`, `.go`, `.sql`, `.sh`, and others): comments only. Block comments include `/* */` (nested ones too in Swift, Rust, Kotlin, Scala, and Dart), Vue `<!-- -->`, Lua `--[[ ]]`, Haskell `{- -}`, and Ruby `=begin`/`=end`. Multi-line strings such as Python docstrings, JavaScript template literals, C# `@"…"`, and quoted shell, Ruby, and PHP strings, YAML block scalars (`|` and `>`), and here-documents in shell, Ruby, and PHP, are not treated as comments. Neither is a string whose embedded expression uses the same quotes, such as `"${map["key"]}"` in Kotlin. This works in Python, JavaScript, TypeScript, Kotlin, Swift, Dart, Scala, C#, Ruby, PHP, and SCSS. Ruby `%` literals such as `%(…)` and `%w[…]`, and regular expressions, are also read as strings. HTML outside PHP tags and data after Ruby `__END__` are not scanned.
-- **Reported but never auto-fixed:** URLs, Markdown link targets, fenced and inline code in Markdown, HTML attributes that hold links or names (such as `href`, `src`, `id`, and `class`), `<style>` and `<script>` in HTML files, JSON keys, and placeholders in JSON and translation files. Placeholders are `{name}`, `{{name}}`, `%{name}`, `%(name)s`, `%name%`, Fluent `{ $name }`, and XLIFF tags. The text inside ICU plural and select branches is still fixed. A Markdown link to a heading in the same file is fixed together with the heading, and if the link cannot be fixed, the heading is left alone.
+- **Source code** (`.py`, `.ts`, `.go`, `.sql`, `.sh`, and others): comments only. Block comments include `/* */` (nested ones too in Swift, Rust, Kotlin, Scala, and Dart), Vue `<!-- -->`, Lua `--[[ ]]`, Haskell `{- -}`, and Ruby `=begin`/`=end`. Multi-line strings such as Python docstrings, JavaScript template literals, C# `@"…"`, and quoted shell, Ruby, and PHP strings, YAML block scalars (`|` and `>`) and quoted strings, and here-documents in shell, Ruby, and PHP, are not treated as comments. Neither is a string whose embedded expression uses the same quotes, such as `"${map["key"]}"` in Kotlin. This works in Python, JavaScript, TypeScript, Kotlin, Swift, Dart, Scala, C#, Ruby, PHP, and SCSS. Ruby `%` literals such as `%(…)` and `%w[…]`, and regular expressions, are also read as strings. HTML outside PHP tags, PHP files that contain only HTML (such as Blade templates), and data after Ruby `__END__` are not scanned.
+- **Reported but never auto-fixed:** URLs, link and image targets in Markdown (including `[[…]]`), reStructuredText, AsciiDoc, and TeX, fenced and inline code in Markdown, HTML attributes that hold links, names, or values used by scripts (such as `href`, `src`, `id`, `class`, `value`, `data-*`, and `onclick`), `<style>` and `<script>` in HTML and Markdown files, JSON keys, JSON values that repeat another key or look like a file path, and placeholders in JSON and translation files. Placeholders are `{name}`, `{{name}}`, `%{name}`, `%(name)s`, `%name%`, Fluent `{ $name }`, and XLIFF tags. The text inside ICU plural and select branches is still fixed. A Markdown link to a heading in the same file is fixed together with the heading, and if the link cannot be fixed, the heading is left alone.
 - **Skipped by default:** directories such as `.git`, `node_modules`, `venv`, `build`, and `dist`.
 - **Files ignored by Git are skipped** when you scan a directory in a Git repository, including nested repositories. Tracked files are still scanned, and so is any file you pass directly, or a directory you pass directly whose contents are all ignored. Use `--no-gitignore` to scan ignored files. If Git cannot run, the tool prints a warning and scans them.
 - **Symbolic links are not followed** when you scan a directory, so `--fix` does not change files outside it. A link you pass directly is followed.
+- **Parts declared as Chinese are skipped:** the values of keys such as `zh` and `zh-CN` in JSON, and HTML elements with `lang="zh"` in HTML and Markdown. Use `--no-skip-zh` to scan them.
 - **Chinese documents are skipped** when the file name has a token such as `zh`, `zh-CN`, or `cn`, when one of the three nearest directories is named for a Chinese locale, such as `zh`, `zh_CN`, or `zh-Hans.lproj`, or when a document has no kana and 10 or more Chinese characters. Characters that are also common in Japanese, such as `机` and `澤`, count only inside Chinese words. Use `--no-skip-zh` to scan them.
 
 ### Using it in CI
@@ -193,7 +194,7 @@ python3 ja_kanji_lint.py --selftest
 python3 ja_kanji_lint.py locales/ja --l10n
 ```
 
-対応形式は `.po` `.pot` `.strings` `.stringsdict` `.xliff` `.xlf` `.properties` `.arb` `.resx` `.ftl` `.yml` `.yaml` です。JSON は常に走査され、`--fix` でもキーは変更されません。中国語訳と宣言しているファイル(XLIFF の `target-language`、`.po` の `Language`、ARB の `@@locale`)と、YAML の `zh-CN:` のようなキーの下は除外します。
+対応形式は `.po` `.pot` `.strings` `.stringsdict` `.xliff` `.xlf` `.properties` `.arb` `.resx` `.ftl` `.yml` `.yaml` です。JSON は常に走査され、`--fix` でもキーは変更されません。中国語訳と宣言しているファイル(XLIFF の `target-language`、`.po` の `Language`、ARB の `@@locale`)は除外します。ファイルの一部だけが中国語と宣言されている場合(YAML の `zh` や `zh-CN` のようなキーの値、XLIFF の `<target xml:lang="zh-CN">`)は、その部分を除外します。
 
 日本語が読めない場合、`ambiguous`(要確認)の結果は日本語話者に確認してもらってください。正しい日本語であることも多くあります。
 
@@ -239,7 +240,7 @@ python3 ja_kanji_lint.py locales/ja --l10n
 | `--include-strings` | コード行全体(文字列リテラルを含む)を走査する |
 | `--all` | その他のテキストファイルも文書として走査する(バイナリ、デコードできないファイル、バックアップは除外) |
 | `--ext .tex .org` | 文書として走査する拡張子を追加する |
-| `--exclude dir1 dir2` | 除外するディレクトリを、名前(`docs`)かパス(`docs/api`。カレントか走査対象のディレクトリから数える)で追加する |
+| `--exclude docs a.md` | 除外するディレクトリやファイルを、名前(`docs`)かパス(`docs/api`。カレントか走査対象のディレクトリから数える)で追加する。ワイルドカードは使えない。どれにも一致しない値は警告する |
 | `--no-gitignore` | Git の無視対象も走査する |
 | `--no-skip-zh` | 中国語文書の自動除外を無効にする |
 | `--words typos.json` | 追加の誤字辞書 JSON を読み込む |
@@ -254,11 +255,12 @@ python3 ja_kanji_lint.py locales/ja --l10n
 ### 走査の範囲
 
 - **ドキュメント**(`.md` `.txt` `.html` `.json` `.csv` など): ファイル全体
-- **ソースコード**(`.py` `.ts` `.go` `.sql` `.sh` など): コメントのみ。ブロックコメントは `/* */`(Swift・Rust・Kotlin・Scala・Dart では入れ子も可)、Vue の `<!-- -->`、Lua の `--[[ ]]`、Haskell の `{- -}`、Ruby の `=begin`/`=end` に対応しています。Python の docstring、JavaScript のテンプレートリテラル、C# の `@"…"`、シェル・Ruby・PHP の引用符などの複数行文字列、YAML のブロックスカラー(`|` と `>`)と、シェル・Ruby・PHP のヒアドキュメントは、コメントとして扱いません。Kotlin の `"${map["key"]}"` のように、埋め込んだ式の中で同じ引用符を使う文字列も同様です(Python・JavaScript・TypeScript・Kotlin・Swift・Dart・Scala・C#・Ruby・PHP・SCSS に対応)。Ruby の `%(…)` や `%w[…]` などの % 記法と正規表現も文字列として扱います。PHP のタグの外の HTML と、Ruby の `__END__` 以降のデータは走査しません。
-- **報告はするが自動修正しない部分:** URL、Markdown のリンク先、Markdown のコードブロック(フェンス)とインラインコード、リンクや名前を持つ HTML の属性(`href` `src` `id` `class` など)、HTML ファイルの `<style>` と `<script>`、JSON のキー、JSON と翻訳ファイルのプレースホルダー(`{name}` `{{name}}` `%{name}` `%(name)s` `%name%`、Fluent の `{ $name }`、XLIFF のタグ)。ICU 形式の plural や select の分岐にある訳文は修正します。同じ Markdown ファイルの見出しへのリンクは見出しと一緒に修正し、リンクを直せない場合は見出しも修正しません
+- **ソースコード**(`.py` `.ts` `.go` `.sql` `.sh` など): コメントのみ。ブロックコメントは `/* */`(Swift・Rust・Kotlin・Scala・Dart では入れ子も可)、Vue の `<!-- -->`、Lua の `--[[ ]]`、Haskell の `{- -}`、Ruby の `=begin`/`=end` に対応しています。Python の docstring、JavaScript のテンプレートリテラル、C# の `@"…"`、シェル・Ruby・PHP の引用符などの複数行文字列、YAML のブロックスカラー(`|` と `>`)と引用符の文字列、シェル・Ruby・PHP のヒアドキュメントは、コメントとして扱いません。Kotlin の `"${map["key"]}"` のように、埋め込んだ式の中で同じ引用符を使う文字列も同様です(Python・JavaScript・TypeScript・Kotlin・Swift・Dart・Scala・C#・Ruby・PHP・SCSS に対応)。Ruby の `%(…)` や `%w[…]` などの % 記法と正規表現も文字列として扱います。PHP のタグの外の HTML、HTML だけの PHP ファイル(Blade のテンプレートなど)、Ruby の `__END__` 以降のデータは走査しません。
+- **報告はするが自動修正しない部分:** URL、Markdown(`[[…]]` を含む)・reStructuredText・AsciiDoc・TeX のリンク先と画像のパス、Markdown のコードブロック(フェンス)とインラインコード、リンクや名前、スクリプトが使う値を持つ HTML の属性(`href` `src` `id` `class` `value` `data-*` `onclick` など)、HTML と Markdown の `<style>` と `<script>`、JSON のキー、別のキーと同じかファイルのパスらしい JSON の値、JSON と翻訳ファイルのプレースホルダー(`{name}` `{{name}}` `%{name}` `%(name)s` `%name%`、Fluent の `{ $name }`、XLIFF のタグ)。ICU 形式の plural や select の分岐にある訳文は修正します。同じ Markdown ファイルの見出しへのリンクは見出しと一緒に修正し、リンクを直せない場合は見出しも修正しません
 - **既定で除外:** `.git` `node_modules` `venv` `build` `dist` などのディレクトリ
 - **Git の無視対象も除外:** Git リポジトリ内のディレクトリを走査するときは、`.gitignore` などで無視されたファイルを除外します(入れ子のリポジトリも含む)。追跡済みのファイル、直接指定したファイル、直接指定したディレクトリのうち中身がすべて無視対象のものは走査します。無視対象も走査するには `--no-gitignore` を指定します。Git を実行できない場合は、警告を表示して走査します。
 - **シンボリックリンクはたどらない:** ディレクトリの走査では、`--fix` がその外のファイルを変更しないよう、リンクをたどりません。直接指定したリンクはたどります。
+- **中国語と宣言された部分の除外:** JSON の `zh` や `zh-CN` のようなキーの値と、HTML と Markdown の `lang="zh"` の要素は除外します。走査するには `--no-skip-zh` を指定します。
 - **中国語文書の自動除外:** ファイル名に `zh` `zh-CN` `cn` などの区切りを含むもの、直近3階層のディレクトリ名が `zh` `zh_CN` `zh-Hans.lproj` のように中国語ロケールを示すものと、かなが1文字もなく中国語系の字が10件以上ある文書は除外します。`机` や `澤` のように日本語でもよく使う字は、中国語の語に含まれるときだけ数えます。走査するには `--no-skip-zh` を指定します。
 
 ### CI での利用
