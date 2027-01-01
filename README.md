@@ -88,7 +88,7 @@ A common tip is to save a file as Shift-JIS and treat garbled characters as non-
 | `--json` | Print JSON to stdout, with diffs and backup notices on stderr |
 | `--include-strings` | Scan whole code lines, including string literals |
 | `--all` | Treat other text files as documents (binary files, files that cannot be decoded, and backups are skipped) |
-| `--ext .tex .org` | Scan more extensions as documents |
+| `--ext .mdx .org` | Scan more extensions as documents. Variants such as `.mdx` and `.jsonc` are read as Markdown and JSON |
 | `--exclude docs a.md` | Exclude more directories or files, by name (`docs`) or by path (`docs/api`, relative to the current or the scanned directory). Wildcards are not supported, and a value that matches nothing prints a warning |
 | `--no-gitignore` | Also scan files ignored by Git |
 | `--no-skip-zh` | Turn off the automatic skip for Chinese documents |
@@ -104,8 +104,8 @@ Exit codes are `0` for no findings, `1` for findings, and `2` for errors such as
 ### What gets scanned
 
 - **Documents** (`.md`, `.txt`, `.html`, `.json`, `.csv`, and others): the whole file.
-- **Source code** (`.py`, `.ts`, `.go`, `.sql`, `.sh`, and others): comments only. Block comments include `/* */` (nested ones too in Swift, Rust, Kotlin, Scala, and Dart), Vue `<!-- -->`, Lua `--[[ ]]`, Haskell `{- -}`, and Ruby `=begin`/`=end`. Multi-line strings such as Python docstrings, JavaScript template literals, C# `@"…"`, and quoted shell, Ruby, and PHP strings, YAML block scalars (`|` and `>`) and quoted strings, and here-documents in shell, Ruby, and PHP, are not treated as comments. Neither is a string whose embedded expression uses the same quotes, such as `"${map["key"]}"` in Kotlin. This works in Python, JavaScript, TypeScript, Kotlin, Swift, Dart, Scala, C#, Ruby, PHP, and SCSS. Ruby `%` literals such as `%(…)` and `%w[…]`, and regular expressions, are also read as strings. HTML outside PHP tags, PHP files that contain only HTML (such as Blade templates), and data after Ruby `__END__` are not scanned.
-- **Reported but never auto-fixed:** URLs, link and image targets in Markdown (including `[[…]]`), reStructuredText, AsciiDoc, and TeX, fenced and inline code in Markdown, HTML attributes that hold links, names, or values used by scripts (such as `href`, `src`, `id`, `class`, `value`, `data-*`, and `onclick`), `<style>` and `<script>` in HTML and Markdown files, JSON keys, JSON values that repeat another key or look like a file path, and placeholders in JSON and translation files. Placeholders are `{name}`, `{{name}}`, `%{name}`, `%(name)s`, `%name%`, Fluent `{ $name }`, and XLIFF tags. The text inside ICU plural and select branches is still fixed. A Markdown link to a heading in the same file is fixed together with the heading, and if the link cannot be fixed, the heading is left alone.
+- **Source code** (`.py`, `.ts`, `.go`, `.sql`, `.sh`, and others): comments only. Block comments include `/* */` (nested ones too in Swift, Rust, Kotlin, Scala, and Dart), Vue `<!-- -->`, Lua `--[[ ]]` (with any number of `=`), Haskell `{- -}`, and Ruby `=begin`/`=end`. Multi-line strings such as Python docstrings, JavaScript template literals, C# `@"…"`, and quoted shell, Ruby, and PHP strings, YAML block scalars (`|` and `>`) and quoted strings, here-documents in shell, Ruby, and PHP, and raw strings in Rust, Swift, C++, and Lua, are not treated as comments. Neither is a string whose embedded expression uses the same quotes, such as `"${map["key"]}"` in Kotlin. This works in Python, JavaScript, TypeScript, Kotlin, Swift, Dart, Scala, C#, Ruby, PHP, and SCSS. Ruby `%` literals such as `%(…)` and `%w[…]`, and regular expressions, are also read as strings. HTML outside PHP tags, PHP files that contain only HTML (such as Blade templates), and data after Ruby `__END__` are not scanned.
+- **Reported but never auto-fixed:** URLs, link and image targets in Markdown (including `[[…]]`), reStructuredText, AsciiDoc, and TeX, citation keys in TeX, page settings in Markdown front matter (such as `slug` and `aliases`), code in documents (fenced and inline code in Markdown, `<pre>` and `<code>` in HTML, literals and code blocks in reStructuredText and AsciiDoc, and `verbatim`, `lstlisting`, `minted`, and `\verb` in TeX), HTML attributes that hold links, names, styles, or values used by scripts (such as `href`, `src`, `id`, `class`, `style`, `target`, `value`, `data-*`, and `onclick`), `<style>` and `<script>` in HTML and Markdown files, JSON keys, JSON values that repeat another key or look like a file path, and placeholders in JSON and translation files. Placeholders are `{name}`, `{{name}}`, `%{name}`, `%(name)s`, `%name%`, Fluent `{ $name }`, and XLIFF tags. The text inside ICU plural and select branches is still fixed. A Markdown link to a heading in the same file is fixed together with the heading, and if the link cannot be fixed, the heading is left alone.
 - **Skipped by default:** directories such as `.git`, `node_modules`, `venv`, `build`, and `dist`.
 - **Files ignored by Git are skipped** when you scan a directory in a Git repository, including nested repositories. Tracked files are still scanned, and so is any file you pass directly, or a directory you pass directly whose contents are all ignored. Use `--no-gitignore` to scan ignored files. If Git cannot run, the tool prints a warning and scans them.
 - **Symbolic links are not followed** when you scan a directory, so `--fix` does not change files outside it. A link you pass directly is followed.
@@ -141,9 +141,10 @@ Character mappings live in `ja_kanji_lint.py`. `_MAP_SRC` holds auto-fixes, and 
 
 - A clean result does not prove that a text has no Chinese. Characters shared by both languages, and Taiwanese forms that are not in the tables, are not reported.
 - The tool maps characters and does not translate words. For example, `软件` becomes `軟件`, not `ソフトウェア`.
-- Comment detection is heuristic. A line where a quote never closes, or a multi-line string in a language not listed above, such as Rust, can make it treat string contents as a comment. In Ruby, `#{` outside an embedded expression is never read as the start of a comment, so a comment that starts with `#{` is missed.
+- Comment detection is heuristic. A line where a quote never closes, or a multi-line string in a language not listed above, can make it treat string contents as a comment. In Ruby, `#{` outside an embedded expression is never read as the start of a comment, so a comment that starts with `#{` is missed.
 - Links from other files to a heading are not updated when `--fix` changes the heading.
 - In Markdown, code blocks marked only by indentation are not recognized as code, so `--fix` can change them.
+- Characters written as escapes, such as `\u5173` in JSON and `.properties` or `&#20851;` in HTML, are not detected.
 - Binary documents such as `.docx`, `.pdf`, and `.pptx` are not supported. Export them to text first.
 - Always review `--diff` before running `--fix`.
 
@@ -239,7 +240,7 @@ python3 ja_kanji_lint.py locales/ja --l10n
 | `--json` | JSON を標準出力に出す(diff とバックアップ通知は標準エラー出力) |
 | `--include-strings` | コード行全体(文字列リテラルを含む)を走査する |
 | `--all` | その他のテキストファイルも文書として走査する(バイナリ、デコードできないファイル、バックアップは除外) |
-| `--ext .tex .org` | 文書として走査する拡張子を追加する |
+| `--ext .mdx .org` | 文書として走査する拡張子を追加する。`.mdx` や `.jsonc` などは Markdown や JSON として読む |
 | `--exclude docs a.md` | 除外するディレクトリやファイルを、名前(`docs`)かパス(`docs/api`。カレントか走査対象のディレクトリから数える)で追加する。ワイルドカードは使えない。どれにも一致しない値は警告する |
 | `--no-gitignore` | Git の無視対象も走査する |
 | `--no-skip-zh` | 中国語文書の自動除外を無効にする |
@@ -255,8 +256,8 @@ python3 ja_kanji_lint.py locales/ja --l10n
 ### 走査の範囲
 
 - **ドキュメント**(`.md` `.txt` `.html` `.json` `.csv` など): ファイル全体
-- **ソースコード**(`.py` `.ts` `.go` `.sql` `.sh` など): コメントのみ。ブロックコメントは `/* */`(Swift・Rust・Kotlin・Scala・Dart では入れ子も可)、Vue の `<!-- -->`、Lua の `--[[ ]]`、Haskell の `{- -}`、Ruby の `=begin`/`=end` に対応しています。Python の docstring、JavaScript のテンプレートリテラル、C# の `@"…"`、シェル・Ruby・PHP の引用符などの複数行文字列、YAML のブロックスカラー(`|` と `>`)と引用符の文字列、シェル・Ruby・PHP のヒアドキュメントは、コメントとして扱いません。Kotlin の `"${map["key"]}"` のように、埋め込んだ式の中で同じ引用符を使う文字列も同様です(Python・JavaScript・TypeScript・Kotlin・Swift・Dart・Scala・C#・Ruby・PHP・SCSS に対応)。Ruby の `%(…)` や `%w[…]` などの % 記法と正規表現も文字列として扱います。PHP のタグの外の HTML、HTML だけの PHP ファイル(Blade のテンプレートなど)、Ruby の `__END__` 以降のデータは走査しません。
-- **報告はするが自動修正しない部分:** URL、Markdown(`[[…]]` を含む)・reStructuredText・AsciiDoc・TeX のリンク先と画像のパス、Markdown のコードブロック(フェンス)とインラインコード、リンクや名前、スクリプトが使う値を持つ HTML の属性(`href` `src` `id` `class` `value` `data-*` `onclick` など)、HTML と Markdown の `<style>` と `<script>`、JSON のキー、別のキーと同じかファイルのパスらしい JSON の値、JSON と翻訳ファイルのプレースホルダー(`{name}` `{{name}}` `%{name}` `%(name)s` `%name%`、Fluent の `{ $name }`、XLIFF のタグ)。ICU 形式の plural や select の分岐にある訳文は修正します。同じ Markdown ファイルの見出しへのリンクは見出しと一緒に修正し、リンクを直せない場合は見出しも修正しません
+- **ソースコード**(`.py` `.ts` `.go` `.sql` `.sh` など): コメントのみ。ブロックコメントは `/* */`(Swift・Rust・Kotlin・Scala・Dart では入れ子も可)、Vue の `<!-- -->`、Lua の `--[[ ]]`(`=` の数は問わない)、Haskell の `{- -}`、Ruby の `=begin`/`=end` に対応しています。Python の docstring、JavaScript のテンプレートリテラル、C# の `@"…"`、シェル・Ruby・PHP の引用符などの複数行文字列、YAML のブロックスカラー(`|` と `>`)と引用符の文字列、シェル・Ruby・PHP のヒアドキュメント、Rust・Swift・C++・Lua の生文字列は、コメントとして扱いません。Kotlin の `"${map["key"]}"` のように、埋め込んだ式の中で同じ引用符を使う文字列も同様です(Python・JavaScript・TypeScript・Kotlin・Swift・Dart・Scala・C#・Ruby・PHP・SCSS に対応)。Ruby の `%(…)` や `%w[…]` などの % 記法と正規表現も文字列として扱います。PHP のタグの外の HTML、HTML だけの PHP ファイル(Blade のテンプレートなど)、Ruby の `__END__` 以降のデータは走査しません。
+- **報告はするが自動修正しない部分:** URL、Markdown(`[[…]]` を含む)・reStructuredText・AsciiDoc・TeX のリンク先と画像のパス、TeX の引用のキー、Markdown のフロントマターにあるページの設定(`slug` や `aliases` など)、文書の中のコード(Markdown のフェンスとインラインコード、HTML の `<pre>` と `<code>`、reStructuredText と AsciiDoc のリテラルとコードブロック、TeX の `verbatim` `lstlisting` `minted` `\verb`)、リンクや名前、スタイル、スクリプトが使う値を持つ HTML の属性(`href` `src` `id` `class` `style` `target` `value` `data-*` `onclick` など)、HTML と Markdown の `<style>` と `<script>`、JSON のキー、別のキーと同じかファイルのパスらしい JSON の値、JSON と翻訳ファイルのプレースホルダー(`{name}` `{{name}}` `%{name}` `%(name)s` `%name%`、Fluent の `{ $name }`、XLIFF のタグ)。ICU 形式の plural や select の分岐にある訳文は修正します。同じ Markdown ファイルの見出しへのリンクは見出しと一緒に修正し、リンクを直せない場合は見出しも修正しません
 - **既定で除外:** `.git` `node_modules` `venv` `build` `dist` などのディレクトリ
 - **Git の無視対象も除外:** Git リポジトリ内のディレクトリを走査するときは、`.gitignore` などで無視されたファイルを除外します(入れ子のリポジトリも含む)。追跡済みのファイル、直接指定したファイル、直接指定したディレクトリのうち中身がすべて無視対象のものは走査します。無視対象も走査するには `--no-gitignore` を指定します。Git を実行できない場合は、警告を表示して走査します。
 - **シンボリックリンクはたどらない:** ディレクトリの走査では、`--fix` がその外のファイルを変更しないよう、リンクをたどりません。直接指定したリンクはたどります。
@@ -292,9 +293,10 @@ python3 ja_kanji_lint.py path/to/project --words typos.json --fix --fix-words
 
 - 検出なしの結果は、中国語が含まれないことの証明にはなりません。日中共通の字や、対応表にない台湾の字形は報告されません。
 - 字の対応のみを扱い、単語は翻訳しません。たとえば `软件` は `ソフトウェア` ではなく `軟件` になります。
-- コメント検出はヒューリスティクスです。引用符が閉じない行や、上に挙げていない言語(Rust など)の複数行文字列では、文字列の中身をコメントとして扱うことがあります。Ruby では、埋め込んだ式の外にある `#{` をコメントの始まりとみなさないため、`#{` で始まるコメントは検出しません。
+- コメント検出はヒューリスティクスです。引用符が閉じない行や、上に挙げていない言語の複数行文字列では、文字列の中身をコメントとして扱うことがあります。Ruby では、埋め込んだ式の外にある `#{` をコメントの始まりとみなさないため、`#{` で始まるコメントは検出しません。
 - `--fix` が見出しを変えても、ほかのファイルからその見出しへのリンクは更新しません。
 - Markdown の字下げだけで示したコードブロックは、コードとして認識しないため、`--fix` で書き換わることがあります。
+- JSON や `.properties` の `\u5173`、HTML の `&#20851;` のように、エスケープして書いた字は検出しません。
 - `.docx` `.pdf` `.pptx` などのバイナリ文書には対応していません。テキストに書き出してからご利用ください。
 - `--fix` の前に、必ず `--diff` で内容を確認してください。
 
