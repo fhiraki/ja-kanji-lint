@@ -441,12 +441,13 @@ INTERPOLATIONS = {
 #   continued  : 行末が「\\」の行コメントは、次の行へ続く
 #   line_end   : 行コメントは、行の途中でもこの記号の前で終わる
 #   hash_char  : 「?#」は「#」という字を表す
+#   spaced_hash : 「#」は、直後が空白か行末のときだけコメントになる
 Syntax = namedtuple("Syntax",
                     ["word_start", "not_before", "raw_quotes", "maybe_escaped",
                      "apostrophe", "word_quotes", "continued", "line_end",
-                     "hash_char"],
+                     "hash_char", "spaced_hash"],
                     defaults=(None, None, "", False, "string", False, False,
-                              None, False))
+                              None, False, False))
 DEFAULT_SYNTAX = Syntax()
 _C_SYNTAX = Syntax(continued=True)
 _SHELL_SYNTAX = Syntax(word_start=";&|()<>`", raw_quotes="'")
@@ -467,7 +468,9 @@ SYNTAX = {
     ".lisp": Syntax(apostrophe="none"), ".scm": Syntax(apostrophe="none"),
     ".php": Syntax(not_before="[", line_end="?>"),
     ".rb": Syntax(not_before="{", hash_char=True),
-    ".sql": Syntax(raw_quotes="'\"", maybe_escaped=True),
+    # MySQL の「# …」。SQL Server の #一時表 や PostgreSQL の「#>」と紛れないものに限る
+    ".sql": Syntax(word_start="", raw_quotes="'\"", maybe_escaped=True,
+                   spaced_hash=True),
 }
 
 # 行単位の引用符の判定では読めない字句。mask_tokens が、コメントを探す前に取り除く。
@@ -570,7 +573,7 @@ EXT_LANG = {
     ".scss": (["//"], ("/*", "*/")), ".less": (["//"], ("/*", "*/")),
     ".proto": (["//"], ("/*", "*/")), ".graphql": (["#"], None),
     ".css": ([], ("/*", "*/")),
-    ".sql": (["--"], ("/*", "*/")),
+    ".sql": (["--", "#"], ("/*", "*/")),
     ".lua": (["--"], (("--[[", "]]"), ("--[=[", "]=]"), ("--[==[", "]==]"))),
     ".hs": (["--"], BlockComment("{-", "-}", nested=True)),
     ".clj": ([";"], None), ".el": ([";"], None), ".lisp": ([";"], None),
@@ -723,6 +726,11 @@ _FILE_REF_RES = {
         r"|^\s*\.\.\s+_[^:]+:\s+(\S.*)|^\s*:(?:file|target):\s*(\S.*)"
         r"|:(?:doc|download):`(?:[^`<]*<)?([^`<>]+)|`[^`<]*<([^`<>]+)>`_"),
     ".adoc": re.compile(
+        # 画像などのファイル名は空白を含んでよい
+        r"^\s*(?:image|video|audio|include)::([^\s\[\]][^\[\]]*)\["
+        r"|(?<!\w)image:([^\s:\[\]](?:(?!image:)[^\[\]])*+)\["
+        # ほかの文書を指す <<a.adoc#b,題名>>
+        r"|<<(?=[^<>,]*+[,>])([^<>,#]+(?:\.a(?:scii)?doc|#)[^<>,]*)|"
         # 空白や括弧で区切った「…[」ごとに1回だけ照合する
         r"(?<![^\s\[\]])(?=[^\s\[\]]++\[)"
         r"(?:(?!\b(?:link|image|include|video|audio|xref):)[^\s\[\]])*+"
@@ -802,7 +810,8 @@ _RUBY_CHAR_BEFORE_RE = re.compile(r"\$$|(?:^|[^\w)\]}])\?$")
 _SQL_ESCAPE_RE = re.compile(r"\\['\"]\w")
 
 # 翻訳ファイルのキー部分
-_L10N_TAGS = {".xliff": "target", ".xlf": "target", ".resx": "value",
+_XLIFF_TARGET = r"(?:[\w.\-]+:)?target"   # 名前空間の接頭辞が付いてもよい
+_L10N_TAGS = {".xliff": _XLIFF_TARGET, ".xlf": _XLIFF_TARGET, ".resx": "value",
               ".stringsdict": "string"}
 # .resx の、文字列ではない値(ファイルへの参照や画像)を持つ要素
 _RESX_DATA_RE = re.compile(r"<((?:meta)?data)\b[^<>]*\s(?:mime)?type\s*=\s*[\"']"
@@ -827,7 +836,7 @@ _PERCENT_PLACEHOLDER_RE = re.compile(r"%\([^()\s]*\)|%(?:\d+\$)?#@[^@\s]*@"
 _FTL_PLACEHOLDER_RE = re.compile(r"\$[\w\-]+|\{\s*-?[\w.\-]+|^\s*\*?\[[^\]\n]*\]",
                                  re.MULTILINE)
 # XLIFF のタグ。<ph> などの中身は、訳文ではなく元の書式のコード
-_XLIFF_TAG_RE = re.compile(r"<(?:(ph|bpt|ept|it)\b[^<>]*(?<!/)>[^<>]*</\1"
+_XLIFF_TAG_RE = re.compile(r"<(?:((?:[\w.\-]+:)?(?:ph|bpt|ept|it))\b[^<>]*(?<!/)>[^<>]*</\1"
                            r"|[^<>!][^<>]*)>")
 _QUOTED_VALUE_RE = re.compile(_QUOTED + r"|'[^']*'")
 # .properties のキーと区切り。区切りは「=」「:」のほか、空白だけでもよい
@@ -842,6 +851,7 @@ _YAML_KEY_RE = re.compile(r"\s*(?:-\s+)*+(?:(?:\"(?:[^\"\\]|\\.)*\"|'[^']*')\s*"
                           r"(?:(?::(?=\S)|(?<!\s)#)[^:#]*)*):(?=\s|$)")
 # 行頭の「-」「?」「:」「---」と、値の前のタグやアンカー
 _YAML_MARKS_RE = re.compile(r"(?:---\s+)?\s*(?:[-?:]\s+)*")
+_YAML_EXPLICIT_KEY_RE = re.compile(r"\s*(?:-\s+)*+\?(?=\s|$)")
 _YAML_PROPS_RE = re.compile(r"\s*(?:[&!]\S*\s+)*")
 # ブロックスカラーの開始(「|」や「>2-」)。グループは字下げの指定
 _YAML_BLOCK_RE = re.compile(r"[|>][-+]?([1-9])?[-+]?(?:\s+#.*|\s*)")
@@ -924,6 +934,9 @@ def _is_comment_start(line, i, marker, syntax=DEFAULT_SYNTAX):
             return False
         if (syntax.not_before and i + 1 < len(line)
                 and line[i + 1] == syntax.not_before):
+            return False
+        if (syntax.spaced_hash and i + 1 < len(line)
+                and not line[i + 1].isspace()):
             return False
         if (syntax.hash_char and prev == "?"
                 and not (i > 1 and re.match(r"[\w)\]}]", line[i - 2]))):
@@ -1557,7 +1570,8 @@ def mask_shell(bodies):
     どちらも実行時のデータなので、中の # をコメントとして書き換えない。桁位置を
     保つため、引用符の中身は _FILL に置き換える。ヒアドキュメントの中身は空行に
     する。"$( … )" と "`…`" の中はコマンドなので、引用符の外として扱う。"${…}" の
-    中の引用符は、外側の終わりではなく内側の文字列とみなす。
+    中の引用符は、外側の終わりではなく内側の文字列とみなす。引用符の外の ${…} も
+    値なので取り除く。
 
     ファイルの終わりまで閉じない引用符は、複数行の文字列とみなさない。その行は
     元のまま残し(行単位の判定に任せる)、次の行から続ける。
@@ -1587,13 +1601,15 @@ def mask_shell(bodies):
                     width = 2
                 elif c == kind[-1]:
                     stack.pop()
-                elif kind not in ('"', "${}"):
+                elif kind not in ('"', "${}", "$ {}"):
                     pass
+                elif kind == "$ {}" and c == "'":
+                    stack.append([c, row, 0])
                 elif line.startswith("$(", i) and not line.startswith("$((", i):
                     stack.append(["(", row, 1])
                     width = 2
                 elif line.startswith("${", i):
-                    stack.append(["${}", row, 0])
+                    stack.append(["$ {}" if kind == "$ {}" else "${}", row, 0])
                     width = 2
                 elif c in '"`':
                     stack.append([c, row, 0])
@@ -1604,6 +1620,11 @@ def mask_shell(bodies):
             if c == "\\":
                 for k in range(i, min(n, i + 2)):
                     chars[k] = _FILL
+                i += 2
+                continue
+            if line.startswith("${", i):
+                stack.append(["$ {}", row, 0])   # 引用符の外では「'」も引用符
+                chars[i] = chars[i + 1] = _FILL
                 i += 2
                 continue
             if c == "`" and kind == "`":
@@ -2096,6 +2117,18 @@ def _md_anchor_spans(bodies, headings, anchors, out):
         blocked.update([k] if k is not None
                        else loose.get(_md_loose_name(name), ()))
     blocked.update(partial.intersection(waiting.values()))
+    # 直すと別の見出しと同じ名前になるなら、番号が変わってリンク先がずれる
+    linked = {rows[name] for name in links if name in rows}
+    same = {}   # 直した後の名前 → {今の名前: 見出しの番号の一覧}
+    for k, (_rows, lines) in enumerate(headings):
+        name = _md_heading_names(lines)[0]
+        new = "".join(MAP.get(c, c) for c in name)
+        same.setdefault(new, {}).setdefault(name, []).append(k)
+    for new, group in same.items():
+        members = [k for found in group.values() for k in found]
+        if len(group) > 1 and not linked.isdisjoint(members):
+            blocked.update(k for name, found in group.items() if name != new
+                           for k in found)
     for name, k in waiting.items():
         if k in blocked:
             for i, s, e, _fixable in links[name]:
@@ -2605,7 +2638,7 @@ def _xml_value_spans(bodies, tag):
     # 属性部分は次の「<」を越えない(「>」のない長い行で2乗時間にしない)
     open_re = re.compile(r"<%s(?:\s[^<>]*)?(?:(?<!/)>|$)" % tag)
     rest_re = re.compile(r"[^<>]*(?:>|$)")
-    close = "</%s>" % tag
+    close_re = re.compile(r"</%s>" % tag)
     spans = {}
     inside = False
     in_tag = False   # 開始タグの属性が次の行へ続いている
@@ -2613,14 +2646,14 @@ def _xml_value_spans(bodies, tag):
         pos = 0
         while pos <= len(b):
             if inside:
-                e = b.find(close, pos)
-                end = len(b) if e == -1 else e
+                close = close_re.search(b, pos)
+                end = close.start() if close else len(b)
                 if end > pos:
                     spans.setdefault(i, []).append((pos, end))
-                if e == -1:
+                if not close:
                     break
                 inside = False
-                pos = e + len(close)
+                pos = close.end()
                 continue
             m = (rest_re.match(b, pos) if in_tag else open_re.search(b, pos))
             if not m:
@@ -2742,7 +2775,7 @@ def _zh_xliff_ranges(text):
     covered = 0
     default = current = False
     for m in _XML_TAG_RE.finditer(text):
-        name = (m.group(3) or "").lower()
+        name = (m.group(3) or "").lower().rpartition(":")[2]
         if m.group(2) or name not in ("xliff", "file", "target"):
             continue
         lang = (_LANG_ATTR_RE if name == "target" else _XLIFF_LANG_RE).search(m.group(4))
@@ -2753,7 +2786,7 @@ def _zh_xliff_ranges(text):
             current = default if zh is None else zh
         elif ((current if zh is None else zh) and m.start() >= covered
               and not m.group(4).endswith("/")):
-            end = text.find("</target", m.end())
+            end = text.find("</" + m.group(3), m.end())
             covered = end if end != -1 else len(text)
             out.append((m.end(), covered))
     return out
@@ -2917,9 +2950,19 @@ def locale_value_spans(bodies, ext, flow_rows=None):
     blocks, quoted = (yaml_parts(bodies)[:2] if ext in (".yml", ".yaml")
                       else ((), {}))
     continued = _strings_continued(bodies) if ext == ".strings" else {}
+    key_column = None   # YAML の「? キー」の「?」の桁。次の行へ続くことがある
     for i, b in enumerate(bodies):
         st = b.lstrip()
         indent = len(b) - len(st)
+        if key_column is not None and (not st or indent > key_column):
+            continue
+        key_column = None
+        if (ext in (".yml", ".yaml") and not depth and i not in blocks
+                and not (i in quoted and quoted[i][0] == 0)):
+            m = _YAML_EXPLICIT_KEY_RE.match(b)
+            if m:
+                key_column = m.end() - 1
+                continue
         if not st:
             active = False
         elif ext in (".po", ".pot"):
@@ -3640,12 +3683,40 @@ def _decode_like(raw, encoding):
     return raw.decode(encoding)
 
 
+def _overwrite_in_place(target, data, raw, tmp):
+    """ハードリンクを保つため、target を同じファイルのまま data に書き換える。
+
+    tmp は元の内容 raw の控え。失敗したら元の内容に戻し、それもできなければ
+    控えを残して場所を知らせる。
+    """
+    with open(target, "r+b") as f:
+        try:
+            f.write(data)
+            f.truncate()
+            f.flush()
+            os.fsync(f.fileno())
+        except OSError as ex:
+            try:
+                f.seek(0)
+                f.write(raw)
+                f.truncate()
+                f.flush()
+            except OSError:
+                raise _KeepCopy("元の内容を %s に残しました" % tmp) from ex
+            raise
+
+
+class _KeepCopy(OSError):
+    """書き込みに失敗し、元の内容の控えを残す必要がある。"""
+
+
 def apply_fix(path, old_lines, fixed_lines, do_backup, encoding, stream=None):
     """ファイルを修正後の内容で書き戻す。エンコーディング(BOM 含む)を保持する。
 
     書き込みは同一ディレクトリの一時ファイル経由で行い、書き込み失敗時
     にファイルが空になったり断片化しないようにする。シンボリックリンクが
-    直接指定された場合は、実体ファイルを書き換える。走査の後に内容が変わって
+    直接指定された場合は、実体ファイルを書き換える。ハードリンクのあるファイルは、
+    リンクが切れないよう、控えを取ってから直接書き換える。走査の後に内容が変わって
     いたら、その変更を失わないよう書き込まずにエラーにする。
     """
     stream = stream or sys.stdout
@@ -3659,12 +3730,19 @@ def apply_fix(path, old_lines, fixed_lines, do_backup, encoding, stream=None):
     tmp = None
     try:
         target = os.path.realpath(path)
+        linked = os.stat(target).st_nlink > 1
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target) or ".",
                                    prefix=".ja-kanji-lint-", suffix=".tmp")
         with os.fdopen(fd, "wb") as f:
-            f.write(data)
+            f.write(raw if linked else data)
         shutil.copymode(target, tmp)   # 元ファイルの権限を引き継ぐ
-        os.replace(tmp, target)
+        if linked:
+            _overwrite_in_place(target, data, raw, tmp)
+            _unlink_quietly(tmp)
+        else:
+            os.replace(tmp, target)
+    except _KeepCopy:
+        raise
     except BaseException:
         # 元のファイルは変わっていないため、途中のファイルは残さない
         for leftover in (tmp, bak):
@@ -4514,6 +4592,41 @@ def selftest():
                   (len(found), err.getvalue().count("警告")), (1 + count, count))
         shutil.rmtree(tree)
 
+        # キー・接頭辞・シェルの ${…} など(対象は「門」だけ)
+        for name, text, flags in (
+                ("h.yml", "? 关\n: 门\n? |\n  关\n: 门\na:\n  ? 关\n    关\n  : 门\n"
+                          "b: |\n  ? 门\n", ("--l10n",)),
+                ("h.xliff", '<x:source>关</x:source><x:target>门か <x:ph id="1">关</x:ph>'
+                            '</x:target>\n<x:target xml:lang="zh">关</x:target> 关\n',
+                 ("--l10n",)),
+                ("h.sh", "a=${x/ #关/} # 门\nb=${x:-'} # 关'} # 门\nc=${#x} # 门\n"
+                         "d=${x:-${y/ #关/}}\"${z/ #关/}\" # 门\necho ${ # 门\n# 门\n", ()),
+                ("h.sql", "# 门\nselect 1; # 门\nselect * from #关;\na #> '{关}' -- 门\n"
+                          "select '# 关', `# 关`; #\n", ()),
+                ("h.adoc", "image::关 図.png[门]\n\n门 image:关 図.png[门] <<关.adoc#x,门>>\n"
+                           "[[门]] <<门>> <<门,门か 1.2>>\n", ()),
+                ("h.md", "# 关\n\n# 関\n\n[1](#关) [2](#関) 门\n\n# 门\n\n[3](#门)\n", ()),
+                ("i.md", "# 门\n\n# 門\n\n# x\n\n[1](#x)\n", ())):
+            check("残りの字句 %s" % name, run(name, text, "--fix", *flags)[1],
+                  text.replace("门", "門"))
+
+        # ハードリンクを切らず、2つの名前を渡しても1回だけ修正する
+        pair = [os.path.join(d, "link%d.md" % n) for n in (1, 2)]
+        with open(pair[0], "w", encoding="utf-8") as h:
+            h.write("关门か\n")
+        try:
+            os.link(*pair)
+        except OSError:
+            print("SKIP: ハードリンクを作れないためテストを省略")
+        else:
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = main([*pair, "--fix"])
+            with open(pair[1], encoding="utf-8") as h:
+                check("ハードリンク", (code, h.read(), os.path.samefile(*pair)),
+                      (1, "関門か\n", True))
+            os.unlink(pair[1])
+        os.unlink(pair[0])
+
         # 実際のフォルダ名 __MACOSX を除外する
         mac = os.path.join(d, "mac", "__MACOSX")
         os.makedirs(mac)
@@ -5295,6 +5408,7 @@ def main(argv=None):
     # --diff / --fix の実処理。--json 時は stdout を JSON 専用に保つため
     # diff や backup 通知を stderr に出す。
     stream = sys.stderr if args.json else sys.stdout
+    fixed_links = set()   # 修正済みの、ハードリンクのあるファイル
     for r in results:
         if not r.old or r.old == r.new:
             continue
@@ -5303,7 +5417,13 @@ def main(argv=None):
         if args.fix:
             # 1ファイルの失敗で残りの修正を止めない
             try:
+                info = os.stat(r.path)
+                if info.st_nlink > 1:
+                    if (info.st_dev, info.st_ino) in fixed_links:
+                        continue   # 別の名前で修正した同じファイル
                 apply_fix(r.path, r.old, r.new, args.backup, r.enc, stream)
+                if info.st_nlink > 1:
+                    fixed_links.add((info.st_dev, info.st_ino))
             except (OSError, UnicodeError) as ex:
                 print("エラー: 修正を書き込めません: %s (%s)"
                       % (_printable(r.path), _printable(ex)),
